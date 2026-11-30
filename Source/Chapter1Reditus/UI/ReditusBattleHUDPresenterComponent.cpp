@@ -4,6 +4,7 @@
 #include "ReditusBattleHUDInputPolicy.h"
 #if __has_include("../ATB/ReditusATBComponent.h")
 #include "../ATB/ReditusATBComponent.h"
+#include "ReditusPartyRosterView.h"
 #define REDITUS_HUD_HAS_ATB 1
 #else
 #define REDITUS_HUD_HAS_ATB 0
@@ -826,18 +827,60 @@ namespace
                 return FMath::Max(0,Quantity->GetPropertyValue(Items.GetValuePtr(Index)));
         return 0;
     }
+
+    int32 SavedReserveHP(UObject* RosterController,FName CharacterID)
+    {
+        const auto* Roster=CastField<FMapProperty>(Property(RosterController,TEXT("PlayerUnitDataID")));
+        const auto* CharacterKey=Roster ? CastField<FNameProperty>(Roster->KeyProp) : nullptr;
+        const auto* UnitData=Roster ? CastField<FStructProperty>(Roster->ValueProp) : nullptr;
+        const auto* Health=UnitData ? CastField<FIntProperty>(GeneratedStructField(UnitData->Struct,TEXT("currentHP"))) : nullptr;
+        if (!CharacterKey || !Health) return INDEX_NONE;
+
+        FScriptMapHelper SavedUnits(Roster,Roster->ContainerPtrToValuePtr<void>(RosterController));
+        for (int32 SavedIndex=0; SavedIndex<SavedUnits.GetMaxIndex(); ++SavedIndex)
+            if (SavedUnits.IsValidIndex(SavedIndex) && CharacterKey->GetPropertyValue(SavedUnits.GetKeyPtr(SavedIndex))==CharacterID)
+                return FMath::Max(0,Health->GetPropertyValue_InContainer(SavedUnits.GetValuePtr(SavedIndex)));
+        return INDEX_NONE;
+    }
+
+    AActor* SwapBattleReserve(AActor* BattleController,AActor* OutgoingUnit,FName IncomingID)
+    {
+        if (!IsValid(BattleController) || !IsValid(OutgoingUnit)) return nullptr;
+        UFunction* SwapEvent=BattleController->FindFunction(TEXT("UnitSwitchedHandler"));
+        const auto* Choice=SwapEvent ? FindFProperty<FNameProperty>(SwapEvent,TEXT("UnitToSwitch")) : nullptr;
+        if (!Choice || SwapEvent->NumParms!=1 || !Choice->HasAnyPropertyFlags(CPF_Parm) ||
+            Choice->HasAnyPropertyFlags(CPF_OutParm|CPF_ReturnParm)) return nullptr;
+
+        const FName OutgoingField(TEXT("Unit To Destroy"));
+        if (!SetObjectValue(BattleController,OutgoingField,OutgoingUnit)) return nullptr;
+        if (UReditusPartyRosterView::CanEnterBattleFromReserve(BattleController,IncomingID))
+        {
+            FStructOnScope Parameters(SwapEvent);
+            Choice->SetPropertyValue_InContainer(Parameters.GetStructMemory(),IncomingID);
+            BattleController->ProcessEvent(SwapEvent,Parameters.GetStructMemory());
+        }
+        if (ObjectValue(BattleController,OutgoingField)==OutgoingUnit)
+            SetObjectValue(BattleController,OutgoingField,nullptr);
+
+        const auto Combatants=Actors(ObjectValue(BattleController,TEXT("currentBattle")),TEXT("playerUnits"));
+        if (!Combatants.Contains(OutgoingUnit))
+            for (AActor* Combatant:Combatants)
+                if (NameValue(Combatant,TEXT("CharacterID"))==IncomingID) return Combatant;
+        return nullptr;
+    }
 #endif
 
-    UObject* TableThumbnail(UDataTable* Table,FName ID)
+    UObject* TableThumbnail(UDataTable* Table,FName ID,const TCHAR* ImageFieldName=TEXT("Thumbnail"))
     {
         if (!IsValid(Table) || !Table->GetRowStruct()) return nullptr;
         uint8* const* Row=Table->GetRowMap().Find(ID);
         if (!Row) return nullptr;
+        const FString FieldPrefix=FString(ImageFieldName)+TEXT("_");
         for (TFieldIterator<FProperty> It(Table->GetRowStruct()); It; ++It)
         {
             FStructProperty* ImageField=CastField<FStructProperty>(*It);
             if (!ImageField || !ImageField->Struct ||
-                !(ImageField->GetName()==TEXT("Thumbnail") || ImageField->GetName().StartsWith(TEXT("Thumbnail_")))) continue;
+                !(ImageField->GetName()==ImageFieldName || ImageField->GetName().StartsWith(FieldPrefix))) continue;
             const void* ImageData=ImageField->ContainerPtrToValuePtr<void>(*Row);
             UObject* Texture=nullptr;
             UObject* Sprite=nullptr;
@@ -1235,6 +1278,50 @@ void UReditusBattleHUDPresenterComponent::TryCaptureNativeMenu()
 
 void UReditusBattleHUDPresenterComponent::RefreshNativeMenuEntries(bool bOpen)
 {
+#if REDITUS_HUD_HAS_ATB
+    if (IsValid(HUD) && IsValid(NativeMenuOwner) && NativeMenuCommand==EReditusHUDCommand::ChangeParty)
+    {
+        auto* RosterController=ObjectValue(GetOwner(),TEXT("jRPGPlayerController"));
+        NativeMenuIDs=UReditusPartyRosterView::GetReserveCharacterIDs(RosterController);
+        const FText Heading=NSLOCTEXT("ReditusHUD","ReserveListHeading","RESERVE");
+        if (!IsValid(RosterController))
+        {
+            HUD->ShowListStatus(Heading,NSLOCTEXT("ReditusHUD","ReserveRosterUnavailable","The party roster is unavailable."));
+            return;
+        }
+        if (NativeMenuIDs.Num()==0)
+        {
+            HUD->ShowListStatus(Heading,NSLOCTEXT("ReditusHUD","NoReserveAllies","No allies in reserve."));
+            return;
+        }
+        if (!IsValid(PartyMemberSkillDefinitions))
+            PartyMemberSkillDefinitions=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_PartyMembers.DT_PartyMembers"));
+
+        FText OutgoingName=Title(NativeMenuOwner);
+        if (OutgoingName.IsEmpty()) OutgoingName=FText::FromName(NameValue(NativeMenuOwner,TEXT("CharacterID")));
+        const FText SwapDescription=FText::Format(NSLOCTEXT("ReditusHUD","ReserveSwapUsesTurn","Takes {0}'s place and spends their turn."),OutgoingName);
+        TArray<FReditusBattleHUDMenuEntry> Reserves;
+        for (FName ReserveID:NativeMenuIDs)
+        {
+            FReditusBattleHUDMenuEntry Entry;
+            Entry.ID=ReserveID;
+            Entry.Label=TableText(PartyMemberSkillDefinitions,ReserveID,TEXT("DisplayName"));
+            if (Entry.Label.IsEmpty()) Entry.Label=FText::FromName(ReserveID);
+            Entry.Icon=ThumbnailBrush(TableThumbnail(PartyMemberSkillDefinitions,ReserveID,TEXT("BattleImage")));
+            const int32 ReserveHP=SavedReserveHP(RosterController,ReserveID);
+            Entry.bEnabled=ReserveHP>0;
+            Entry.Description=SwapDescription;
+            if (!Entry.bEnabled)
+            {
+                Entry.Detail=ReserveHP==0 ? NSLOCTEXT("ReditusHUD","ReserveKnockedOut","KO") : FText::GetEmpty();
+                Entry.Description=NSLOCTEXT("ReditusHUD","ReserveCannotJoinBattle","This ally cannot enter battle right now.");
+            }
+            Reserves.Add(MoveTemp(Entry));
+        }
+        HUD->ShowListMenu(Heading,Reserves);
+        return;
+    }
+#endif
     if (!NativeMenuSource || !HUD) return;
     const bool Items=NativeMenuCommand==EReditusHUDCommand::Items;
     const bool Overdrive=NativeMenuCommand==EReditusHUDCommand::Overdrive;
@@ -1589,6 +1676,46 @@ bool UReditusBattleHUDPresenterComponent::SubmitATBListAction(AActor* Unit,FName
 
 void UReditusBattleHUDPresenterComponent::HandleNativeMenuChosen(AActor* Unit,FName EntryID)
 {
+#if REDITUS_HUD_HAS_ATB
+    if (IsValid(NativeMenuOwner) && NativeMenuCommand==EReditusHUDCommand::ChangeParty)
+    {
+        AActor* BattleController=GetOwner();
+        if (bRouting || !IsValid(HUD) || !HUD->IsNativeListOpen() || NativeMenuOwner!=Unit ||
+            !RunningATB(BattleController) || CommandOwner(BattleController)!=Unit ||
+            Boolean(BattleController,TEXT("isBattleOver")) || !NativeMenuIDs.Contains(EntryID)) return;
+
+        auto* RosterController=ObjectValue(BattleController,TEXT("jRPGPlayerController"));
+        if (SavedReserveHP(RosterController,EntryID)<=0 || !UReditusPartyRosterView::GetReserveCharacterIDs(RosterController).Contains(EntryID))
+        {
+            RefreshNativeMenuEntries(true);
+            return;
+        }
+        {
+            TGuardValue<bool> Guard(bRouting,true);
+            ClearNativeMenu();
+            HUD->CloseListMenu();
+            AActor* NewCombatant=EnsureLegacyMenuRoot(Unit) ? SwapBattleReserve(BattleController,Unit,EntryID) : nullptr;
+            if (NewCombatant && bExplicitParty)
+            {
+                const int32 PartySlot=PartyUnits.IndexOfByKey(Unit);
+                if (PartyUnits.IsValidIndex(PartySlot)) PartyUnits[PartySlot]=NewCombatant;
+            }
+            if (!NewCombatant)
+            {
+                UE_LOG(LogReditusBattleHUD,Warning,TEXT("Could not swap %s with reserve %s."),*GetNameSafe(Unit),*EntryID.ToString());
+                if (IsValid(HUD) && CommandOwner(BattleController)==Unit && HUD->GetSelectedUnit()==Unit)
+                {
+                    NativeMenuOwner=Unit;
+                    NativeMenuCommand=EReditusHUDCommand::ChangeParty;
+                    HUD->ShowListStatus(NSLOCTEXT("ReditusHUD","ReserveListHeading","RESERVE"),
+                        NSLOCTEXT("ReditusHUD","ReserveSwapFailed","Could not switch allies. Press Back to return."));
+                }
+            }
+        }
+        RefreshBattleHUD();
+        return;
+    }
+#endif
     if (!NativeMenuSource || !HUD || Unit!=NativeMenuOwner || !IsValid(Unit) || Number(Unit,TEXT("currentHP"))<=0.0 ||
         CommandOwner(GetOwner())!=Unit) return;
     const int32 Index=NativeMenuIDs.IndexOfByKey(EntryID);
@@ -2373,10 +2500,13 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
         CommandWindow=ReditusHUDInputPolicy::LegacyCommandSurface(CommandWindow,LegacySelection) &&
             IsPartyActor && !Boolean(OldActions,TEXT("isUIInputBlocked"));
     }
-    if (NativeMenuSource && IsValid(NativeMenuOwner) && CurrentActor==NativeMenuOwner) CommandWindow=true;
+    const bool bNativeReserveMenu=bUsingATB && HUD->IsNativeListOpen() && NativeMenuCommand==EReditusHUDCommand::ChangeParty;
+    if ((NativeMenuSource || bNativeReserveMenu) && IsValid(NativeMenuOwner) && CurrentActor==NativeMenuOwner) CommandWindow=true;
     if (IsValid(PendingMenuOwner) && CurrentActor==PendingMenuOwner && HUD->IsNativeListOpen()) CommandWindow=true;
     if (bRouteLegacyCommands && !OwnsLegacyCommand) CommandWindow=false;
-    const bool TargetWindow=(bUsingATB || bRouteLegacyCommands || !bExplicitCommandWindow) && !NativeMenuSource && !PendingMenuOwner && !HUD->IsMenuOpen() &&
+    const bool bReservePickerOpen=IsValid(ObjectValue(Controller,TEXT("Unit To Destroy")));
+    if (bReservePickerOpen) CommandWindow=false;
+    const bool TargetWindow=!bReservePickerOpen && (bUsingATB || bRouteLegacyCommands || !bExplicitCommandWindow) && !NativeMenuSource && !PendingMenuOwner && !HUD->IsMenuOpen() &&
         ReditusHUDInputPolicy::LegacyTargetSurface(IsPartyActor && OwnsLegacyCommand,Number(CurrentActor,TEXT("currentHP"))>0.0,
             Boolean(CurrentActor,TEXT("isInputBlocked")),LegacySelection,BattleMode);
     if (TargetWindow) CommandWindow=false;
@@ -2623,6 +2753,24 @@ bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,
 {
     if (!IsValid(HUD) || bRouting) return false;
     TGuardValue<bool> Guard(bRouting,true);
+#if REDITUS_HUD_HAS_ATB
+    AActor* BattleController=GetOwner();
+    if (!ActionName.IsNone() && ActionName==HUD->InputActions.ChangeParty && RunningATB(BattleController))
+    {
+        AActor* Unit=CommandOwner(BattleController);
+        if (IsValid(Unit) && Unit==HUD->GetSelectedUnit() && !HUD->bInputSuspended &&
+            !HUD->IsMenuOpen() && !HUD->IsTargetSelectionActive() &&
+            !UGameplayStatics::IsGamePaused(this) && !Boolean(BattleController,TEXT("isBattleOver")))
+        {
+            ClearNativeMenu();
+            NativeMenuOwner=Unit;
+            NativeMenuCommand=EReditusHUDCommand::ChangeParty;
+            RefreshNativeMenuEntries(true);
+            RefreshBattleHUD();
+        }
+        return true;
+    }
+#endif
     if (!ActionName.IsNone() && ActionName==HUD->InputActions.TimedAttack)
     {
         AActor* Attacker=FindTimedAttackOwner();
@@ -2654,7 +2802,12 @@ bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,
         // its input fall through to controller bindings for an incapacitated owner.
         if (RunningATB(GetOwner()) && (!IsValid(Current) || Unit!=Current)) return false;
 #endif
-        if (IsValid(Unit) && Unit==Current) { Routed=ExecuteInputAction(Unit,ActionName,Key); if (Routed) InputOwner=Unit; }
+        if (IsValid(Unit) && Unit==Current)
+        {
+            if (ActionName==HUD->InputActions.ChangeParty) CallNoArgumentEvent(Unit,TEXT("Reset Input"));
+            Routed=ExecuteInputAction(Unit,ActionName,Key);
+            if (Routed) InputOwner=Unit;
+        }
         if (!Routed) { Routed=ExecuteInputAction(Player,ActionName,Key); if (Routed) InputOwner=Player; }
     }
     if (!Routed && OnUnroutedGameplayInput.IsBound())
@@ -2721,7 +2874,17 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
         return IsValid(Unit) && PartyUnits.Contains(Unit) && ATB->CanIssueCommands(Unit);
     };
     AActor* RawOwner=Cast<AActor>(ObjectValue(Controller,TEXT("ATBCommandUnit")));
-    AActor* Next=Eligible(RawOwner) ? RawOwner : nullptr;
+    // The reserve picker owns the ally that opened it until confirm or cancel.
+    AActor* ReservePickerOwner=Cast<AActor>(ObjectValue(Controller,TEXT("Unit To Destroy")));
+    if (ReservePickerOwner && !Eligible(ReservePickerOwner))
+    {
+        CallNoArgumentEvent(Controller,TEXT("OnUnitSwitchCancelled"));
+        return;
+    }
+    AActor* Next=ReservePickerOwner ? ReservePickerOwner : (Eligible(RawOwner) ? RawOwner : nullptr);
+    const bool bReserveMenuState=NativeMenuOwner && NativeMenuCommand==EReditusHUDCommand::ChangeParty;
+    const bool bNativeReserveOpen=bReserveMenuState && HUD->IsNativeListOpen();
+    if (bNativeReserveOpen && Eligible(NativeMenuOwner)) Next=NativeMenuOwner;
     // A late legacy cleanup may clear ownership while a valid list/draft is
     // open. Preserve its eligible owner before considering another ready ally.
     if (!Next && bDraftActive && Eligible(DraftOwner.Get()) &&
@@ -2734,7 +2897,8 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
 
     const bool LostMenu=(NativeMenuSource && NativeMenuOwner!=Next) ||
         (NativeMenuOwner && NativeMenuOwner!=Next) || (PendingMenuOwner && PendingMenuOwner!=Next) ||
-        (HUD->IsNativeListOpen() && !NativeMenuSource && !PendingMenuOwner);
+        (bReserveMenuState && !bNativeReserveOpen) ||
+        (HUD->IsNativeListOpen() && !NativeMenuSource && !PendingMenuOwner && !bNativeReserveOpen);
     const bool LostDraft=bDraftActive && (DraftOwner.Get()!=Next || !Next ||
         ATB->GetUnitState(Next).CycleToken!=DraftCycle);
     if (LostMenu || LostDraft || (!Next && HUD->IsMenuOpen()))
@@ -2756,7 +2920,7 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
     }
 
     const bool Changed=Next!=RawOwner;
-    const bool OwnedSurface=(NativeMenuOwner==Next && NativeMenuSource) || PendingMenuOwner==Next ||
+    const bool OwnedSurface=ReservePickerOwner==Next || (NativeMenuOwner==Next && NativeMenuSource) || PendingMenuOwner==Next ||
         (bDraftActive && DraftOwner.Get()==Next) || HUD->IsMenuOpen();
     const int32 Selection=static_cast<int32>(Number(Next,TEXT("SelectType"),-1.0));
     const bool Blocked=Boolean(Next,TEXT("isInputBlocked"));

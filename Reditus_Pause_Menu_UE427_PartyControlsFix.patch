@@ -1,0 +1,1006 @@
+diff --git a/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusBattleReserveInstall.inl b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusBattleReserveInstall.inl
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb4d5a07c98ca21f832a11776c8d6f5699537fc0
+--- /dev/null
++++ b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusBattleReserveInstall.inl
+@@ -0,0 +1,184 @@
++// Compiled into the pause-menu editor installer.
++
++    bool InstallBattleReserveList(UBlueprint* Picker, bool& bChanged)
++    {
++        auto* Loop = In(Picker, TEXT("F7853A244EE0F36E55FE6F8242AE2438"));
++        auto* Input = Pin(Loop, TEXT("Array"));
++        auto* Source = TracePartyLink(Input);
++        if (!Source) return false;
++        if (IsCall(Source->GetOwningNode(), TEXT("GetReserveCharacterIDs"))) return true;
++        auto* Keys = In(Picker, TEXT("0796FBB24A444881255FBF9BD31B6F5D"));
++        auto* Player = SingleLink(Pin(In(Picker, TEXT("F61EB2F94C270AE58343F596AA553118")), UEdGraphSchema_K2::PN_Self));
++        if (Source->GetOwningNode() != Keys || !Player || !SingleLink(Input)) return false;
++
++        FPartyGraph Graph(Loop, 160);
++        auto* Reserves = Graph.ReadRoster(TEXT("GetReserveCharacterIDs"), Player);
++        Disconnect(SingleLink(Input), Input);
++        Graph.Wire(Pin(Reserves, UEdGraphSchema_K2::PN_ReturnValue), Input);
++        if (!Graph.bOK) return false;
++        bChanged = true;
++        return true;
++    }
++
++    bool InstallBattleReserveFlow(UBlueprint* Battle, UBlueprint* Controller, bool& bChanged)
++    {
++        const FName OwnerName(TEXT("Unit To Destroy"));
++        auto* Show = FindPartyEvent(Battle, TEXT("ShowPartyMembers"));
++        auto* Confirm = FindPartyEvent(Battle, TEXT("UnitSwitchedHandler"));
++        auto* Cancel = FindPartyEvent(Battle, TEXT("OnUnitSwitchCancelled"));
++        auto* StoreOwner = In(Battle, TEXT("533DA3594A74C166CC8C668B29F0F8CE"));
++        auto* Hide = In(Battle, TEXT("3B68E2A74FD559BB763A7EA6B9934929"));
++        auto* Save = In(Battle, TEXT("19425EEF4E7BEA42E3EA7F86CAFB1D23"));
++        auto* Swap = In(Battle, TEXT("082D5EC549005EDDB3D2628FF35F02BE"));
++        auto* Spawn = In(Battle, TEXT("C90477BB4F8616CDBEBA36B9AFF0BD67"));
++        auto* Register = In(Battle, TEXT("5B420BFF45815E42E31A9989D5F90094"));
++        auto* Destroy = In(Battle, TEXT("BB1A108041F18C5A0B5129BB127D7438"));
++        auto* OldOwner = Pin(In(Battle, TEXT("87E2922B46EF24E2BEA6B9A1CF4F174C")), TEXT("currentAttackingUnit"));
++        auto* CancelCast = Pin(In(Battle, TEXT("9EC3678D45099605FD9217931AB64220")), TEXT("Object"));
++        auto* CancelClearUI = In(Battle, TEXT("FB3C0B13476D20691730508F62253D74"));
++        auto* CancelHide = In(Battle, TEXT("1205DADE4AAFA8E65973E89B47CF2125"));
++        auto* CancelResume = SingleLink(FPartyGraph::Then(CancelHide));
++        auto* CancelEnd = FPartyGraph::Then(In(Battle, TEXT("7F599CC44E8B3FCDD73AD183AD823009")));
++        auto* Refresh = Cast<UK2Node_CallFunction>(In(Battle, TEXT("F87E73B1431545DDD91453A2059D279E")));
++        auto* OpenedBy = Pin(Show, TEXT("Player Unit Base"));
++        auto* Picker = SingleLink(FPartyGraph::Then(Show));
++
++        if (Picker && Picker->GetOwningNode() == StoreOwner &&
++            TracePartyLink(Pin(StoreOwner, OwnerName)) == OpenedBy)
++        {
++            auto* Choice = TracePartyLink(FPartyGraph::Then(Confirm));
++            auto* Check = Choice ? TracePartyLink(Pin(Choice->GetOwningNode(), TEXT("Condition"))) : nullptr;
++            return Check && IsCall(Check->GetOwningNode(), TEXT("CanEnterBattleFromReserve"));
++        }
++
++        const auto Exec = [](UEdGraphNode* Node) { return Pin(Node, UEdGraphSchema_K2::PN_Execute); };
++        auto* BeforeHide = SingleLink(Exec(Hide));
++        auto* OldOwnerOutput = Pin(StoreOwner, TEXT("Output_Get"));
++        auto* NewUnit = Pin(Spawn, TEXT("NewUnit"));
++        auto* IncomingID = Pin(Confirm, TEXT("UnitToSwitch"));
++        auto* Player = SingleLink(Pin(Swap, UEdGraphSchema_K2::PN_Self));
++        auto* RestOfLegacySwap = SingleLink(FPartyGraph::Then(Register));
++        auto* LegacyAfterDestroy = SingleLink(FPartyGraph::Then(Destroy));
++        UClass* PlayerClass = Controller->GeneratedClass;
++        if (!OpenedBy || !Picker || !OldOwner || !OldOwnerOutput || !NewUnit || !IncomingID || !Player ||
++            !PlayerClass || !BeforeHide || !RestOfLegacySwap || !LegacyAfterDestroy || !CancelResume || !CancelEnd ||
++            !Refresh || !Refresh->GetTargetFunction() || !SingleLink(CancelCast) ||
++            SingleLink(FPartyGraph::Then(Hide)) != Exec(StoreOwner) ||
++            SingleLink(FPartyGraph::Then(StoreOwner)) != Exec(Save) ||
++            SingleLink(FPartyGraph::Then(Swap)) != Exec(Spawn) ||
++            SingleLink(FPartyGraph::Then(Spawn)) != Exec(Register) ||
++            SingleLink(Pin(StoreOwner, OwnerName)) != OldOwner ||
++            SingleLink(FPartyGraph::Then(Cancel)) != Exec(CancelClearUI) ||
++            SingleLink(FPartyGraph::Then(CancelClearUI)) != Exec(CancelHide) ||
++            CancelEnd->LinkedTo.Num() != 0)
++            return false;
++
++        FPartyGraph Graph(Confirm, 320);
++        auto* Owner = Graph.Get(OwnerName);
++        Disconnect(OldOwner, Pin(StoreOwner, OwnerName));
++        Graph.Wire(OpenedBy, Pin(StoreOwner, OwnerName));
++        // Use the ally that opened the picker for the swap transform, ID and cancel.
++        for (auto* Previous : {OldOwner, OldOwnerOutput})
++        {
++            const auto Links = Previous->LinkedTo;
++            for (auto* Link : Links)
++            {
++                Disconnect(Previous, Link);
++                Graph.Wire(Owner, Link);
++            }
++        }
++        Disconnect(SingleLink(CancelCast), CancelCast);
++        Graph.Wire(Owner, CancelCast);
++        Disconnect(FPartyGraph::Then(Show), Picker);
++        Disconnect(FPartyGraph::Then(Hide), Exec(StoreOwner));
++        Disconnect(FPartyGraph::Then(StoreOwner), Exec(Save));
++        Graph.Exec(FPartyGraph::Then(Show), StoreOwner);
++        Graph.Wire(FPartyGraph::Then(StoreOwner), Picker);
++
++        auto* Check = Graph.Call(RosterFunction(TEXT("CanEnterBattleFromReserve")));
++        Graph.Feed(Graph.Self(), Check, TEXT("BattleController"));
++        Graph.Feed(IncomingID, Check, TEXT("CharacterID"));
++        auto* Abort = Graph.Call(BlueprintFunction(Battle, TEXT("OnUnitSwitchCancelled")), true);
++        Disconnect(BeforeHide, Exec(Hide));
++        auto* Eligible = Graph.Branch(BeforeHide, Pin(Check, UEdGraphSchema_K2::PN_ReturnValue));
++        Graph.Exec(Pin(Eligible, TEXT("else")), Abort);
++        Graph.Exec(FPartyGraph::Then(Eligible), Hide);
++        // The existing spawn function leaves the encounter arrays alone on failure.
++        Disconnect(FPartyGraph::Then(Swap), Exec(Spawn));
++        Disconnect(FPartyGraph::Then(Spawn), Exec(Register));
++        Graph.Exec(FPartyGraph::Then(Hide), Spawn);
++        auto* Valid = Graph.Call(UKismetSystemLibrary::StaticClass()->FindFunctionByName(TEXT("IsValid")));
++        Graph.Feed(NewUnit, Valid, TEXT("Object"));
++        auto* Spawned = Graph.Branch(FPartyGraph::Then(Spawn), Pin(Valid, UEdGraphSchema_K2::PN_ReturnValue));
++        Graph.Exec(Pin(Spawned, TEXT("else")), Abort);
++        Graph.Exec(FPartyGraph::Then(Spawned), Save);
++
++        auto* Keep = Graph.Call<UK2Node_CallArrayFunction>(UKismetArrayLibrary::StaticClass()->FindFunctionByName(TEXT("Array_AddUnique")));
++        Graph.Feed(Graph.Get(TEXT("UnlockedPartyCharacterIDs"), PlayerClass, Player), Keep, TEXT("TargetArray"));
++        Graph.Feed(TracePartyLink(Pin(Swap, TEXT("OutPlayerUnitID"))), Keep, TEXT("NewItem"));
++        Graph.Exec(FPartyGraph::Then(Swap), Keep);
++        Graph.Exec(FPartyGraph::Then(Keep), Register);
++
++        Disconnect(FPartyGraph::Then(Register), RestOfLegacySwap);
++        auto* Finish = Graph.Call(RosterFunction(TEXT("FinishBattleReserveTurn")));
++        Graph.Feed(Graph.Self(), Finish, TEXT("BattleController"));
++        Graph.Feed(Owner, Finish, TEXT("Outgoing"));
++        Graph.Feed(NewUnit, Finish, TEXT("Incoming"));
++        Graph.Exec(FPartyGraph::Then(Register), Finish);
++        auto* Native = Pin(Finish, UEdGraphSchema_K2::PN_ReturnValue);
++        auto* Turn = Graph.Branch(FPartyGraph::Then(Finish), Native);
++        Graph.Exec(FPartyGraph::Then(Turn), Destroy);
++        Graph.Wire(Pin(Turn, TEXT("else")), RestOfLegacySwap);
++        Disconnect(FPartyGraph::Then(Destroy), LegacyAfterDestroy);
++        auto* Clear = Graph.Variable<UK2Node_VariableSet>(OwnerName);
++        Graph.Exec(FPartyGraph::Then(Destroy), Clear);
++        auto* Resume = Graph.Branch(FPartyGraph::Then(Clear), Native);
++        auto* RefreshNow = Graph.Call(Refresh->GetTargetFunction());
++        Graph.Feed(SingleLink(Pin(Refresh, UEdGraphSchema_K2::PN_Self)), RefreshNow, UEdGraphSchema_K2::PN_Self);
++        Graph.Exec(FPartyGraph::Then(Resume), RefreshNow);
++        Graph.Wire(Pin(Resume, TEXT("else")), LegacyAfterDestroy);
++
++        Disconnect(FPartyGraph::Then(Cancel), Exec(CancelClearUI));
++        Disconnect(FPartyGraph::Then(CancelClearUI), Exec(CancelHide));
++        Disconnect(FPartyGraph::Then(CancelHide), CancelResume);
++        Graph.Exec(FPartyGraph::Then(Cancel), CancelHide);
++        auto* ResumeLegacy = Graph.Call(RosterFunction(TEXT("ShouldResumeLegacyReserveTurn")));
++        Graph.Feed(Graph.Self(), ResumeLegacy, TEXT("BattleController"));
++        auto* CancelRoute = Graph.Branch(FPartyGraph::Then(CancelHide), Pin(ResumeLegacy, UEdGraphSchema_K2::PN_ReturnValue));
++        Graph.Exec(FPartyGraph::Then(CancelRoute), CancelClearUI);
++        Graph.Wire(FPartyGraph::Then(CancelClearUI), CancelResume);
++        auto* ClearCancelled = Graph.Variable<UK2Node_VariableSet>(OwnerName);
++        Graph.Exec(Pin(CancelRoute, TEXT("else")), ClearCancelled);
++        Graph.Exec(CancelEnd, ClearCancelled);
++        if (!Graph.bOK) return false;
++        bChanged = true;
++        return true;
++    }
++
++    bool InstallBattleReserveSwap(UBlueprint* Controller, TArray<UBlueprint*>& Changed)
++    {
++        auto* Battle = LoadObject<UBlueprint>(nullptr, BattleControllerPath);
++        auto* Picker = LoadUI(TEXT("Dialogues"), TEXT("BP_ChangeMemberDialogue"));
++        auto* Base = LoadObject<UBlueprint>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleBase.BP_BattleBase"));
++        if (!Battle || !Picker || !Base) return false;
++        Battle->Modify();
++        Picker->Modify();
++        bool bBattleChanged = false, bPickerChanged = false;
++        if (!InstallBattleReserveFlow(Battle, Controller, bBattleChanged) || !InstallBattleReserveList(Picker, bPickerChanged))
++            return false;
++
++        auto* Spawn = FindNode(Base->FunctionGraphs, TEXT("4FA562B34B1D95364DAD69A6A5B6CB04"));
++        auto* Collision = Pin(Spawn, TEXT("CollisionHandlingOverride"));
++        if (!Collision || Collision->LinkedTo.Num() != 0) return false;
++        if (Collision->DefaultValue != TEXT("AlwaysSpawn"))
++        {
++            // The reserve takes the live ally's position before the old actor is taken out.
++            Base->Modify();
++            Spawn->Modify();
++            Collision->DefaultValue = TEXT("AlwaysSpawn");
++            Changed.AddUnique(Base);
++        }
++        if (bBattleChanged) Changed.AddUnique(Battle);
++        if (bPickerChanged) Changed.AddUnique(Picker);
++        return true;
++    }
+diff --git a/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPartyRosterInstall.inl b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPartyRosterInstall.inl
+index d4c00785c6e03228e4b9730f74e9340526c57837..763968ba84b07d4015ab37488500e02080e4207d 100644
+--- a/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPartyRosterInstall.inl
++++ b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPartyRosterInstall.inl
+@@ -7,7 +7,6 @@
+     const FName SetCapacityEvent(TEXT("SetReserveCapacity"));
+     const FName ResolveStoryEvent(TEXT("ResolveWaitingStoryCharacter"));
+     const FName DestroyRobotEvent(TEXT("DestroyRecruitedRobot"));
+-    const FName DestroyMenuCall(TEXT("OpenDestroyRobotConfirmation"));
+     const FName PartyJoinCall(TEXT("InspectPartyJoin"));
+ 
+     UFunction* BlueprintFunction(UBlueprint* Blueprint, FName Name)
+@@ -327,6 +326,43 @@
+         return Graph.bOK;
+     }
+ 
++    bool KeepSwappedUnitInReserve(UBlueprint* Controller, bool& bChanged)
++    {
++        auto* Swap = FindPartyEvent(Controller, TEXT("SwapActivePartyID"));
++        auto* Outgoing = Pin(Swap, TEXT("OutPlayerUnitID"));
++        auto* Replaced = FPartyGraph::Then(In(Controller, TEXT("2C051EAA422D2C42B15A3998D668CE95")));
++        auto* RefreshBranch = In(Controller, TEXT("7835D47B41BFC8A27ECB5598513ED958"));
++        auto* SkipRefresh = Pin(Swap, TEXT("Don't Set Explore"));
++        if (!Outgoing || !Replaced || !SkipRefresh ||
++            TracePartyLink(Pin(RefreshBranch, UEdGraphSchema_K2::PN_Execute)) != Replaced ||
++            TracePartyLink(Pin(RefreshBranch, TEXT("Condition"))) != SkipRefresh)
++            return false;
++
++        // Normal swaps reach this branch after replacing the active slot. Battle replacement skips it.
++        auto* Refresh = Pin(RefreshBranch, TEXT("else"));
++        auto* Existing = SingleLink(Refresh);
++        auto* First = TracePartyLink(Refresh);
++        if (!Existing || !First) return false;
++
++        const FName AddUnique(TEXT("Array_AddUnique"));
++        const FName UnlockedIDs(TEXT("UnlockedPartyCharacterIDs"));
++        auto* FirstNode = First->GetOwningNode();
++        if (IsCall(FirstNode, AddUnique) && TracePartyLink(Pin(FirstNode, TEXT("NewItem"))) == Outgoing)
++        {
++            auto* Target = TracePartyLink(Pin(FirstNode, TEXT("TargetArray")));
++            const auto* Getter = Target ? Cast<UK2Node_VariableGet>(Target->GetOwningNode()) : nullptr;
++            if (Getter && Getter->VariableReference.GetMemberName() == UnlockedIDs) return true;
++        }
++
++        Disconnect(Refresh, Existing);
++        FPartyGraph Graph(RefreshBranch, 238);
++        auto* Registered = Graph.ChangeArray(Refresh, AddUnique, UnlockedIDs, Outgoing);
++        Graph.Wire(Registered, Existing);
++        if (!Graph.bOK) return false;
++        bChanged = true;
++        return true;
++    }
++
+     bool InstallDestroyRobot(UBlueprint* Controller, UBlueprint* Battle, UK2Node_CustomEvent* Destroy)
+     {
+         const FName FlagPin(TEXT("HasGivenCore_72_E11AB31945FF4310CF62D2821AF24C55"));
+@@ -434,23 +470,6 @@
+         return true;
+     }
+ 
+-    bool InstallDestroyInput(UBlueprint* Party, bool& bChanged)
+-    {
+-        const FName MenuDetails(TEXT("MenuDetails"));
+-        UClass* Parent = Party->ParentClass;
+-        auto* Anchor = In(Party, TEXT("DF332963479F9C07DEF39CBC04536B54"));
+-        if (!Anchor || !Parent || !Parent->FindFunctionByName(MenuDetails)) return false;
+-        for (auto* Node : Anchor->GetGraph()->Nodes)
+-            if (auto* Event = Cast<UK2Node_Event>(Node))
+-                if (Event->EventReference.GetMemberName() == MenuDetails)
+-                    return InsertCallAfter(FPartyGraph::Then(Event), StyleFunction(DestroyMenuCall), nullptr, TEXT("View"), bChanged);
+-        auto* Event = NewNode<UK2Node_Event>(Anchor, 0, 260);
+-        Event->EventReference.SetExternalMember(MenuDetails, Parent);
+-        Event->bOverrideFunction = true;
+-        Event->AllocateDefaultPins();
+-        return InsertCallAfter(FPartyGraph::Then(Event), StyleFunction(DestroyMenuCall), nullptr, TEXT("View"), bChanged);
+-    }
+-
+     bool ConnectRecruitedID(UBlueprint* Battle, TArray<UBlueprint*>& Changed)
+     {
+         auto* Unlock = In(Battle, TEXT("8C7838214575F684D04AC989BD034D82"));
+@@ -507,7 +526,7 @@
+         Changed.Remove(Controller);
+         bool bPartyChanged = false;
+         if (!InstallRosterSaveFlow(Controller, Game, Save) || !InstallReserveList(Party, bPartyChanged) ||
+-            !InstallDestroyInput(Party, bPartyChanged) || !ConnectRecruitedID(Battle, Changed)) return false;
++            !ConnectRecruitedID(Battle, Changed)) return false;
+         Changed.AddUnique(Game);
+         if (bPartyChanged) Changed.AddUnique(Party);
+         return true;
+diff --git a/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPauseMenuInstall.cpp b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPauseMenuInstall.cpp
+index 6726aab9ffb7095acb528b1e0236ca5d5f82fba6..ce311a8d1283da6fbe8b7574e1801b114cb33493 100644
+--- a/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPauseMenuInstall.cpp
++++ b/Plugins/ReditusTableBuffs/Source/ReditusTableBuffsEditor/Private/ReditusPauseMenuInstall.cpp
+@@ -18,6 +18,7 @@
+ #include "Kismet/BlueprintMapLibrary.h"
+ #include "Kismet/KismetArrayLibrary.h"
+ #include "Kismet/KismetMathLibrary.h"
++#include "Kismet/KismetSystemLibrary.h"
+ #include "Kismet2/BlueprintEditorUtils.h"
+ #include "Kismet2/KismetEditorUtilities.h"
+ #include "Misc/OutputDeviceRedirector.h"
+@@ -524,6 +525,54 @@ namespace ReditusPauseMenuInstall
+                     TEXT("else"), TEXT("selectedUnit"), TEXT("highlightedButton"));
+     }
+ 
++    bool RepairPartyCardIsEmpty(UBlueprint* Card, bool& bChanged)
++    {
++        auto* Return = FindNode(Card->FunctionGraphs, TEXT("A6C443874D194FC6884E888819AE9A16"));
++        auto* Empty = Pin(Return, TEXT("isEmpty"));
++        auto* Source = TracePartyLink(Empty);
++        if (!Source) return false;
++
++        const FName CompareName(TEXT("EqualEqual_NameName"));
++        if (IsCall(Source->GetOwningNode(), CompareName)) return true;
++        auto* Legacy = FindNode(Card->FunctionGraphs, TEXT("3C5BBCFF49CF98F888301DB79A92B76F"));
++        if (Source->GetOwningNode() != Legacy) return false;
++
++        // The old function reads its unused Not Found input, which defaults to false at the Party call sites.
++        const FName CharacterID(TEXT("CharacterID"));
++        auto* ID = NewNode<UK2Node_VariableGet>(Return, -455, 145);
++        ID->VariableReference.SetSelfMember(CharacterID);
++        ID->AllocateDefaultPins();
++        auto* Compare = NewCall(Return, UKismetMathLibrary::StaticClass()->FindFunctionByName(CompareName), -245, 82);
++        auto* None = Pin(Compare, TEXT("B"));
++        if (!None || !Connect(Pin(ID, CharacterID), Pin(Compare, TEXT("A")))) return false;
++        None->DefaultValue = TEXT("None");
++
++        Disconnect(SingleLink(Empty), Empty);
++        if (!Connect(Pin(Compare, UEdGraphSchema_K2::PN_ReturnValue), Empty)) return false;
++        bChanged = true;
++        return true;
++    }
++
++    bool InstallDestroyInput(UBlueprint* Party, bool& bChanged)
++    {
++        const FName MenuDetails(TEXT("MenuDetails"));
++        UClass* Parent = Party->ParentClass;
++        auto* Anchor = In(Party, TEXT("DF332963479F9C07DEF39CBC04536B54"));
++        auto* Open = StyleFunction(TEXT("OpenDestroyRobotConfirmation"));
++        if (!Anchor || !Parent || !Parent->FindFunctionByName(MenuDetails) || !Open) return false;
++
++        for (auto* Node : Anchor->GetGraph()->Nodes)
++            if (auto* Event = Cast<UK2Node_Event>(Node))
++                if (Event->EventReference.GetMemberName() == MenuDetails)
++                    return InsertCallAfter(Pin(Event, UEdGraphSchema_K2::PN_Then), Open, nullptr, TEXT("View"), bChanged);
++
++        auto* Event = NewNode<UK2Node_Event>(Anchor, 0, 260);
++        Event->EventReference.SetExternalMember(MenuDetails, Parent);
++        Event->bOverrideFunction = true;
++        Event->AllocateDefaultPins();
++        return InsertCallAfter(Pin(Event, UEdGraphSchema_K2::PN_Then), Open, nullptr, TEXT("View"), bChanged);
++    }
++
+     bool InstallTheme(UBlueprint* Controller, TArray<UBlueprint*>& Changed)
+     {
+         auto* Party = LoadUI(TEXT("MainMenu"), TEXT("BP_PartyUI"));
+@@ -553,6 +602,11 @@ namespace ReditusPauseMenuInstall
+             UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("BP_PartyUI: could not attach the layout after the active or reserve cards are built."));
+             return false;
+         }
++        if (!InstallDestroyInput(Party, bPartyChanged))
++        {
++            UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("BP_PartyUI: could not connect the Menu Details input to Destroy Robot."));
++            return false;
++        }
+         if (bPartyChanged) Changed.AddUnique(Party);
+ 
+         for (const auto& Asset : ThemeOwners)
+@@ -565,6 +619,11 @@ namespace ReditusPauseMenuInstall
+             }
+             Blueprint->Modify();
+             bool bChanged = false;
++            if (Blueprint->GetFName() == TEXT("BP_UnitButton") && !RepairPartyCardIsEmpty(Blueprint, bChanged))
++            {
++                UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("BP_UnitButton: could not update Is Empty to check the card's CharacterID."));
++                return false;
++            }
+             if (!StyleChildren(Blueprint, bChanged)) return false;
+             if (Blueprint->GetFName() == TEXT("BP_MenuButton") || Blueprint->GetFName() == TEXT("BP_UnitButton") ||
+                 Blueprint->GetFName() == TEXT("BP_UnitDetailsSummary"))
+@@ -641,6 +700,7 @@ namespace ReditusPauseMenuInstall
+     }
+ 
+     #include "ReditusPartyRosterInstall.inl"
++    #include "ReditusBattleReserveInstall.inl"
+ 
+     bool InstallPauseMenuAssets(const FCompileLog& CompileLog)
+     {
+@@ -657,19 +717,31 @@ namespace ReditusPauseMenuInstall
+             const FScopedTransaction Transaction(NSLOCTEXT("ReditusPauseMenu", "Install", "Install pause menu and weapon auto-equip update"));
+             if (!Transaction.IsOutstanding()) return false;
+             TArray<UBlueprint*> Changed;
+-            bool bGearChanged = false;
++            bool bControllerChanged = false;
+             Controller->Modify();
+-            bSuccess = FixAutoEquip(Controller, bGearChanged) && !CompileLog.bEnsure;
++            bSuccess = FixAutoEquip(Controller, bControllerChanged) && !CompileLog.bEnsure;
+             if (!bSuccess && !CompileLog.bEnsure)
+                 UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("The Equip Best Weapon On Unit graph does not match the export."));
++            if (bSuccess)
++            {
++                bSuccess = KeepSwappedUnitInReserve(Controller, bControllerChanged);
++                if (!bSuccess)
++                    UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("BP_JRPGPlayerController: could not keep the outgoing party member in Reserve."));
++            }
+             if (bSuccess) bSuccess = InstallTheme(Controller, Changed) && !CompileLog.bEnsure;
+-            if (bGearChanged) Changed.AddUnique(Controller);
++            if (bControllerChanged) Changed.AddUnique(Controller);
+             if (bSuccess)
+             {
+                 bSuccess = InstallPartyRoster(Controller, Changed, CompileLog) && !CompileLog.bEnsure;
+                 if (!bSuccess && !CompileLog.bEnsure)
+                     UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("Could not wire the Party roster and save graphs."));
+             }
++            if (bSuccess)
++            {
++                bSuccess = InstallBattleReserveSwap(Controller, Changed) && !CompileLog.bEnsure;
++                if (!bSuccess && !CompileLog.bEnsure)
++                    UE_LOG(LogReditusPauseMenuInstall, Error, TEXT("Could not wire the battle reserve picker and swap."));
++            }
+             if (bSuccess) bSuccess = InstallDebugOverdrive(Changed) && !CompileLog.bEnsure;
+             if (bSuccess)
+             {
+diff --git a/Source/Chapter1Reditus/UI/ReditusPartyCardSizing.h b/Source/Chapter1Reditus/UI/ReditusPartyCardSizing.h
+index 34e53f2ce1bf399b390db78bdfeb91c7eda30689..94e7aa8c8933466887d191074d0a4504e9774b3a 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPartyCardSizing.h
++++ b/Source/Chapter1Reditus/UI/ReditusPartyCardSizing.h
+@@ -7,6 +7,7 @@ namespace ReditusPartyCardSizing
+ {
+     constexpr float CardPadding = 5.f;
+     constexpr float ScrollbarSpace = 14.f;
++    constexpr float DestroyButtonWidth = 236.f;
+     constexpr int ActiveSlots = ReditusHUDPolicy::MaxActiveUnits;
+     constexpr int ReserveColumns = 4;
+ 
+@@ -26,6 +27,7 @@ namespace ReditusPartyCardSizing
+     struct FPartyLayout
+     {
+         float Left, Top, Width, Height, Inset, HeaderHeight, ActiveTop, ReserveHeader, ReserveTop, ReserveHeight;
++        bool bReserveOverflows;
+         FCardSize Card;
+     };
+ 
+@@ -45,8 +47,9 @@ namespace ReditusPartyCardSizing
+         const int Slots = std::max(Reserve, Capacity);
+         const int Rows = Slots > 0 ? 1 + (Slots - 1) / ReserveColumns : 0;
+         const float Limit = std::max(0.f, Height * 0.865f - Top - ReserveTop - Header - Inset);
+-        const float ReserveHeight = std::min(Rows * CardRow, Limit);
++        const float ReserveContentHeight = Rows * CardRow;
++        const float ReserveHeight = std::min(ReserveContentHeight, Limit);
+         return {Left, Top, RosterWidth, ReserveTop + ReserveHeight + Header + Inset, Inset, Header,
+-            ActiveTop, ReserveHeader, ReserveTop, ReserveHeight, Card};
++            ActiveTop, ReserveHeader, ReserveTop, ReserveHeight, ReserveContentHeight > ReserveHeight, Card};
+     }
+ }
+diff --git a/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.cpp b/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.cpp
+index 803878083a6a178570f5bc7e3afa792cf71d6948..c7cd4184f1de698c591c5fa1b9d752e90c808c92 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.cpp
++++ b/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.cpp
+@@ -3,6 +3,11 @@
+ 
+ #include "Blueprint/WidgetTree.h"
+ #include "Components/Button.h"
++#include "Components/ButtonSlot.h"
++#include "Components/HorizontalBox.h"
++#include "Components/HorizontalBoxSlot.h"
++#include "Components/Image.h"
++#include "Components/ScaleBox.h"
+ #include "Components/TextBlock.h"
+ #include "GameFramework/PlayerController.h"
+ #include "UObject/StructOnScope.h"
+@@ -11,6 +16,7 @@
+ namespace ReditusPartyDestroyControlPrivate
+ {
+     const FName DestroyEvent(TEXT("DestroyRecruitedRobot"));
++    const FName InputBlocked(TEXT("isUIInputBlocked"));
+ 
+     void CallNoArguments(UObject* Target, FName Name)
+     {
+@@ -37,28 +43,74 @@ namespace ReditusPartyDestroyControlPrivate
+ 
+     bool Bind(UUserWidget* Dialog, FName Event, UObject* Receiver, FName Callback)
+     {
+-        const auto* Prop = FindFProperty<FMulticastInlineDelegateProperty>(Dialog->GetClass(), Event);
+-        if (!Prop || !Prop->SignatureFunction || Prop->SignatureFunction->NumParms != 0) return false;
++        auto* Function = Dialog->FindFunction(Event);
++        const auto* Input = Function ? FindFProperty<FDelegateProperty>(Function, TEXT("Event")) : nullptr;
++        if (!Input || !Input->SignatureFunction || Input->SignatureFunction->NumParms != 0) return false;
+         FScriptDelegate Delegate;
+         Delegate.BindUFunction(Receiver, Callback);
+-        Prop->ContainerPtrToValuePtr<FMulticastScriptDelegate>(Dialog)->AddUnique(Delegate);
++        FStructOnScope Params(Function);
++        *Input->ContainerPtrToValuePtr<FScriptDelegate>(Params.GetStructMemory()) = Delegate;
++        Dialog->ProcessEvent(Function, Params.GetStructMemory());
+         return true;
+     }
+ }
+ 
+-void UReditusPartyDestroyControl::Configure(UUserWidget* PartyView, const FSlateBrush& Normal, const FSlateBrush& Highlighted)
++void UReditusPartyDestroyControl::Configure(UUserWidget* PartyView, const FSlateBrush& Normal, const FSlateBrush& Highlighted,
++    const FSlateBrush& Keyboard, const FSlateBrush& Xbox, const FSlateBrush& PlayStation, FSlateFontInfo LabelFont)
+ {
+     Party = PartyView;
+     auto* Button = WidgetTree->ConstructWidget<UButton>();
++    auto* Content = WidgetTree->ConstructWidget<UHorizontalBox>();
++    LabelFont.Size = 17;
++    const FLinearColor TextColor(1.f, 0.87f, 0.70f);
++    const FMargin ShortcutPadding(0.f, 0.f, 9.f, 0.f);
++    KeyboardShortcut = WidgetTree->ConstructWidget<UImage>();
++    KeyboardShortcut->SetBrush(Keyboard);
++    auto* KeyboardSlot = Content->AddChildToHorizontalBox(KeyboardShortcut);
++    KeyboardSlot->SetPadding(ShortcutPadding);
++    KeyboardSlot->SetVerticalAlignment(VAlign_Center);
++
++    ControllerShortcuts = WidgetTree->ConstructWidget<UHorizontalBox>();
++    auto* XboxIcon = WidgetTree->ConstructWidget<UImage>();
++    XboxIcon->SetBrush(Xbox);
++    ControllerShortcuts->AddChildToHorizontalBox(XboxIcon)->SetVerticalAlignment(VAlign_Center);
++    auto* Separator = WidgetTree->ConstructWidget<UTextBlock>();
++    Separator->SetText(FText::FromString(TEXT("/")));
++    Separator->SetColorAndOpacity(TextColor);
++    Separator->SetFont(LabelFont);
++    auto* SeparatorSlot = ControllerShortcuts->AddChildToHorizontalBox(Separator);
++    SeparatorSlot->SetPadding(FMargin(2.f, 0.f, 2.f, 0.f));
++    SeparatorSlot->SetVerticalAlignment(VAlign_Center);
++    auto* PlayStationIcon = WidgetTree->ConstructWidget<UImage>();
++    PlayStationIcon->SetBrush(PlayStation);
++    ControllerShortcuts->AddChildToHorizontalBox(PlayStationIcon)->SetVerticalAlignment(VAlign_Center);
++    auto* ControllerSlot = Content->AddChildToHorizontalBox(ControllerShortcuts);
++    ControllerSlot->SetPadding(ShortcutPadding);
++    ControllerSlot->SetVerticalAlignment(VAlign_Center);
++    ControllerShortcuts->SetVisibility(ESlateVisibility::Collapsed);
++
+     auto* Text = WidgetTree->ConstructWidget<UTextBlock>();
+     Text->SetText(NSLOCTEXT("ReditusParty", "DestroyAction", "Destroy Robot"));
+-    Text->SetColorAndOpacity(FLinearColor(1.f, 0.87f, 0.70f));
+-    Text->SetJustification(ETextJustify::Center);
++    Text->SetColorAndOpacity(TextColor);
++    Text->SetFont(LabelFont);
++    Content->AddChildToHorizontalBox(Text)->SetVerticalAlignment(VAlign_Center);
++    Content->SetVisibility(ESlateVisibility::HitTestInvisible);
++
+     FButtonStyle Looks = Button->WidgetStyle;
+-    Looks.Normal = Normal;
++    Looks.Normal = Looks.Disabled = Normal;
+     Looks.Hovered = Looks.Pressed = Highlighted;
++    Looks.NormalPadding = Looks.PressedPadding = FMargin(0.f);
+     Button->SetStyle(Looks);
+-    Button->AddChild(Text);
++    auto* Fit = WidgetTree->ConstructWidget<UScaleBox>();
++    Fit->SetStretch(EStretch::ScaleToFit);
++    Fit->SetStretchDirection(EStretchDirection::DownOnly);
++    Fit->AddChild(Content);
++    if (auto* ButtonContentSlot = Cast<UButtonSlot>(Button->AddChild(Fit)))
++    {
++        ButtonContentSlot->SetHorizontalAlignment(HAlign_Fill);
++        ButtonContentSlot->SetVerticalAlignment(VAlign_Fill);
++        ButtonContentSlot->SetPadding(FMargin(12.f, 3.f, 12.f, 3.f));
++    }
+     Button->OnClicked.AddDynamic(this, &UReditusPartyDestroyControl::OpenConfirmation);
+     WidgetTree->RootWidget = Button;
+     Refresh();
+@@ -66,8 +118,23 @@ void UReditusPartyDestroyControl::Configure(UUserWidget* PartyView, const FSlate
+ 
+ void UReditusPartyDestroyControl::Refresh()
+ {
+-    FName Core;
+     auto* View = Party.Get();
++    if (!ConfirmedCharacter.IsNone())
++    {
++        const auto* Dialog = Confirmation.Get();
++        if (Dialog && Dialog->IsInViewport()) return;
++        CloseConfirmation(true);
++    }
++    const auto* Controller = UReditusPartyRosterView::GetController(View);
++    const auto* UsingKeyboard = IsValid(Controller) ? FindFProperty<FBoolProperty>(Controller->GetClass(), TEXT("IsUsingKeyboard")) : nullptr;
++    const bool bKeyboard = !UsingKeyboard || UsingKeyboard->GetPropertyValue_InContainer(Controller);
++    if (KeyboardShortcut && ControllerShortcuts && bKeyboard != bKeyboardGlyph)
++    {
++        bKeyboardGlyph = bKeyboard;
++        KeyboardShortcut->SetVisibility(bKeyboard ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
++        ControllerShortcuts->SetVisibility(bKeyboard ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
++    }
++    FName Core;
+     const auto ID = UReditusPartyRosterView::GetHighlightedCharacter(View);
+     SetVisibility(ReditusPartyDestroyControlPrivate::CanOpen(View, ID, Core)
+         ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+@@ -77,18 +144,22 @@ void UReditusPartyDestroyControl::OpenConfirmation()
+ {
+     using namespace ReditusPartyDestroyControlPrivate;
+     auto* View = Party.Get();
+-    const auto* Open = Confirmation.Get();
+-    if (!View || (Open && Open->IsInViewport())) return;
++    if (!IsValid(View) || !View->GetIsEnabled() || !ConfirmedCharacter.IsNone()) return;
+     const auto ID = UReditusPartyRosterView::GetHighlightedCharacter(View);
+     FName Core;
+     if (!CanOpen(View, ID, Core)) return;
+ 
++    auto* Player = Cast<APlayerController>(UReditusPartyRosterView::GetController(View));
++    if (!Player) Player = View->GetOwningPlayer();
+     const TCHAR* Path = TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/UI/Dialogues/BP_YesNoDialogue.BP_YesNoDialogue_C");
+     auto* Class = LoadClass<UUserWidget>(nullptr, Path);
+-    auto* Dialog = Class && View->GetOwningPlayer() ? CreateWidget<UUserWidget>(View->GetOwningPlayer(), Class) : nullptr;
+-    if (!Dialog || !Bind(Dialog, TEXT("OnYesSelected"), this, GET_FUNCTION_NAME_CHECKED(UReditusPartyDestroyControl, ConfirmDestroy))
+-        || !Bind(Dialog, TEXT("OnNoSelected"), this, GET_FUNCTION_NAME_CHECKED(UReditusPartyDestroyControl, CancelDestroy)))
++    auto* Dialog = Class && Player ? CreateWidget<UUserWidget>(Player, Class) : nullptr;
++    if (!Dialog || !Bind(Dialog, TEXT("OnYes"), this, GET_FUNCTION_NAME_CHECKED(UReditusPartyDestroyControl, ConfirmDestroy))
++        || !Bind(Dialog, TEXT("OnNo"), this, GET_FUNCTION_NAME_CHECKED(UReditusPartyDestroyControl, CancelDestroy)))
++    {
++        UE_LOG(LogTemp, Warning, TEXT("Reditus could not open the Destroy Robot confirmation dialog."));
+         return;
++    }
+ 
+     const FText Name = UReditusPartyRosterView::GetDisplayName(ID);
+     FText Description = FText::Format(NSLOCTEXT("ReditusParty", "DestroyNoCore", "Permanently remove {0} from the party?"), Name);
+@@ -101,6 +172,13 @@ void UReditusPartyDestroyControl::OpenConfirmation()
+     SetText(Dialog, TEXT("dialogueText"), Description);
+     if (const auto* Selected = FindFProperty<FBoolProperty>(Dialog->GetClass(), TEXT("isYesSelected")))
+         Selected->SetPropertyValue_InContainer(Dialog, false);
++    bPartyWasEnabled = View->GetIsEnabled();
++    if (const auto* Blocked = FindFProperty<FBoolProperty>(View->GetClass(), InputBlocked))
++    {
++        bPartyWasBlocked = Blocked->GetPropertyValue_InContainer(View);
++        Blocked->SetPropertyValue_InContainer(View, true);
++    }
++    View->SetIsEnabled(false);
+     ConfirmedCharacter = ID;
+     Confirmation = Dialog;
+     Dialog->AddToViewport(85);
+@@ -112,7 +190,8 @@ void UReditusPartyDestroyControl::ConfirmDestroy()
+     auto* View = Party.Get();
+     auto* Controller = UReditusPartyRosterView::GetController(View);
+     const FName ID = ConfirmedCharacter;
+-    if (View && View->IsInViewport() && IsValid(Controller))
++    FName Core;
++    if (View && CanOpen(View, ID, Core))
+     {
+         if (auto* Function = Controller->FindFunction(DestroyEvent))
+         {
+@@ -125,13 +204,34 @@ void UReditusPartyDestroyControl::ConfirmDestroy()
+             }
+         }
+     }
+-    CancelDestroy();
++    CloseConfirmation(true);
+ }
+ 
+ void UReditusPartyDestroyControl::CancelDestroy()
+ {
++    CloseConfirmation(true);
++}
++
++void UReditusPartyDestroyControl::CloseConfirmation(bool bRestoreFocus)
++{
++    using namespace ReditusPartyDestroyControlPrivate;
++    if (ConfirmedCharacter.IsNone()) return;
++    if (auto* Dialog = Confirmation.Get())
++        if (Dialog->IsInViewport()) Dialog->RemoveFromParent();
+     ConfirmedCharacter = NAME_None;
+     Confirmation.Reset();
+-    auto* View = Party.Get();
+-    if (View && View->IsInViewport()) ReditusPartyDestroyControlPrivate::CallNoArguments(View, TEXT("FocusOnThisUI"));
++    if (auto* View = Party.Get())
++    {
++        View->SetIsEnabled(bPartyWasEnabled);
++        if (const auto* Blocked = FindFProperty<FBoolProperty>(View->GetClass(), InputBlocked))
++            Blocked->SetPropertyValue_InContainer(View, bPartyWasBlocked);
++        if (bRestoreFocus && View->IsInViewport() && !bPartyWasBlocked)
++            CallNoArguments(View, TEXT("FocusOnThisUI"));
++    }
++}
++
++void UReditusPartyDestroyControl::NativeDestruct()
++{
++    CloseConfirmation(false);
++    Super::NativeDestruct();
+ }
+diff --git a/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.h b/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.h
+index c2f610046a26ef067bbbe30625e126775e8f1146..1283528e74cac8fe26e148cb4c8d6aec9b739ef5 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.h
++++ b/Source/Chapter1Reditus/UI/ReditusPartyDestroyControl.h
+@@ -1,21 +1,30 @@
+ #pragma once
+ 
+ #include "Blueprint/UserWidget.h"
++#include "Fonts/SlateFontInfo.h"
++#include "Styling/SlateBrush.h"
+ #include "ReditusPartyDestroyControl.generated.h"
+ 
++class UHorizontalBox;
++class UImage;
++
+ UCLASS()
+ class UReditusPartyDestroyControl : public UUserWidget
+ {
+     GENERATED_BODY()
+ 
+ public:
+-    void Configure(UUserWidget* PartyView, const FSlateBrush& Normal, const FSlateBrush& Highlighted);
++    void Configure(UUserWidget* PartyView, const FSlateBrush& Normal, const FSlateBrush& Highlighted,
++        const FSlateBrush& Keyboard, const FSlateBrush& Xbox, const FSlateBrush& PlayStation, FSlateFontInfo LabelFont);
+     void Refresh();
+ 
+     UFUNCTION()
+     void OpenConfirmation();
+ 
+ private:
++    void CloseConfirmation(bool bRestoreFocus);
++    void NativeDestruct() override;
++
+     UFUNCTION()
+     void ConfirmDestroy();
+ 
+@@ -25,4 +34,13 @@ private:
+     TWeakObjectPtr<UUserWidget> Party;
+     TWeakObjectPtr<UUserWidget> Confirmation;
+     FName ConfirmedCharacter;
++    bool bPartyWasEnabled = true;
++    bool bPartyWasBlocked = false;
++    bool bKeyboardGlyph = true;
++
++    UPROPERTY(Transient)
++    UImage* KeyboardShortcut = nullptr;
++
++    UPROPERTY(Transient)
++    UHorizontalBox* ControllerShortcuts = nullptr;
+ };
+diff --git a/Source/Chapter1Reditus/UI/ReditusPartyRosterView.cpp b/Source/Chapter1Reditus/UI/ReditusPartyRosterView.cpp
+index 2941535bc9eb0dc94db5b16fc294c3428735a0a2..ed5a31a8d66552bafb8f25c5055a7435085e2ee4 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPartyRosterView.cpp
++++ b/Source/Chapter1Reditus/UI/ReditusPartyRosterView.cpp
+@@ -6,12 +6,20 @@
+ #include "Engine/DataTable.h"
+ #include "Engine/GameViewportClient.h"
+ #include "Engine/World.h"
++#include "GameFramework/Actor.h"
+ #include "UObject/UnrealType.h"
+ #include "Widgets/Layout/SBorder.h"
+ #include "Widgets/SBoxPanel.h"
+ #include "Widgets/SOverlay.h"
+ #include "Widgets/Text/STextBlock.h"
+ 
++#if __has_include("../ATB/ReditusATBComponent.h")
++#include "../ATB/ReditusATBComponent.h"
++#define REDITUS_PARTY_RESERVE_HAS_ATB 1
++#else
++#define REDITUS_PARTY_RESERVE_HAS_ATB 0
++#endif
++
+ namespace ReditusPartyRosterViewPrivate
+ {
+     const TCHAR* PartyMembersPath = TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_PartyMembers.DT_PartyMembers");
+@@ -61,6 +69,14 @@ namespace ReditusPartyRosterViewPrivate
+     TArray<FName> Unlocked(UObject* Object) { return Names(Object, TEXT("UnlockedPartyCharacterIDs")); }
+     TArray<FName> StoryQueue(UObject* Object) { return Names(Object, TEXT("PendingStoryCharacterIDs")); }
+ 
++#if REDITUS_PARTY_RESERVE_HAS_ATB
++    UReditusATBComponent* BattleReserveClock(AActor* BattleController)
++    {
++        auto* Clock = IsValid(BattleController) ? BattleController->FindComponentByClass<UReditusATBComponent>() : nullptr;
++        return Clock && Clock->IsATBRunning() ? Clock : nullptr;
++    }
++#endif
++
+     UDataTable* Table(const TCHAR* Path)
+     {
+         static TMap<FName, TWeakObjectPtr<UDataTable>> Tables;
+@@ -200,6 +216,49 @@ bool UReditusPartyRosterView::CanAddActiveCharacter(UObject* Controller, FName C
+         Row(Table(PartyMembersPath), CharacterID);
+ }
+ 
++bool UReditusPartyRosterView::CanEnterBattleFromReserve(AActor* BattleController, FName CharacterID)
++{
++    using namespace ReditusPartyRosterViewPrivate;
++    auto* Player = ObjectValue(BattleController, TEXT("jRPGPlayerController"));
++    auto* Outgoing = Cast<AActor>(ObjectValue(BattleController, TEXT("Unit To Destroy")));
++    if (!IsValid(Outgoing) || !GetReserveCharacterIDs(Player).Contains(CharacterID)
++        || !MapValue(Player, MapProperty(Player, TEXT("PlayerUnitDataID")), CharacterID))
++        return false;
++    const auto* OutgoingID = ::FindFProperty<FNameProperty>(Outgoing->GetClass(), TEXT("CharacterID"));
++    const auto* BattleOver = ::FindFProperty<FBoolProperty>(BattleController->GetClass(), TEXT("isBattleOver"));
++    if (!OutgoingID || !Active(Player).Contains(OutgoingID->GetPropertyValue_InContainer(Outgoing)) ||
++        (BattleOver && BattleOver->GetPropertyValue_InContainer(BattleController))) return false;
++#if REDITUS_PARTY_RESERVE_HAS_ATB
++    if (const auto* Clock = BattleReserveClock(BattleController)) return Clock->CanIssueCommands(Outgoing);
++#endif
++    return true;
++}
++
++bool UReditusPartyRosterView::ShouldResumeLegacyReserveTurn(AActor* BattleController)
++{
++#if REDITUS_PARTY_RESERVE_HAS_ATB
++    if (ReditusPartyRosterViewPrivate::BattleReserveClock(BattleController)) return false;
++#endif
++    return IsValid(ReditusPartyRosterViewPrivate::ObjectValue(BattleController, TEXT("Unit To Destroy")));
++}
++
++bool UReditusPartyRosterView::FinishBattleReserveTurn(AActor* BattleController, AActor* Outgoing, AActor* Incoming)
++{
++#if REDITUS_PARTY_RESERVE_HAS_ATB
++    if (auto* Clock = ReditusPartyRosterViewPrivate::BattleReserveClock(BattleController))
++    {
++        Clock->RegisterUnit(Incoming);
++        Clock->UnregisterUnit(Outgoing);
++        return true;
++    }
++#else
++    (void)BattleController;
++    (void)Outgoing;
++    (void)Incoming;
++#endif
++    return false;
++}
++
+ void UReditusPartyRosterView::InspectPartyJoin(UObject* Controller, FName CharacterID, bool& bCanJoin,
+     bool& bWaitForReserve, bool& bRobotRosterFull, bool& bUseActiveSlot, int32& ExtraCapacityRequired)
+ {
+diff --git a/Source/Chapter1Reditus/UI/ReditusPartyRosterView.h b/Source/Chapter1Reditus/UI/ReditusPartyRosterView.h
+index 1f033e54e7ad753a32143cdd8230763c983f92df..ec9b18d11a7ab212ac43b4cd9d4739461b51cddb 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPartyRosterView.h
++++ b/Source/Chapter1Reditus/UI/ReditusPartyRosterView.h
+@@ -5,6 +5,7 @@
+ #include "ReditusPartyRosterView.generated.h"
+ 
+ class UUserWidget;
++class AActor;
+ 
+ UCLASS()
+ class CHAPTER1REDITUS_API UReditusPartyRosterView : public UBlueprintFunctionLibrary
+@@ -18,6 +19,15 @@ public:
+     UFUNCTION(BlueprintPure, Category="Reditus|Party")
+     static TArray<FName> GetReserveCharacterIDs(UObject* Controller);
+ 
++    UFUNCTION(BlueprintPure, Category="Reditus|Party")
++    static bool CanEnterBattleFromReserve(AActor* BattleController, FName CharacterID);
++
++    UFUNCTION(BlueprintPure, Category="Reditus|Party")
++    static bool ShouldResumeLegacyReserveTurn(AActor* BattleController);
++
++    UFUNCTION(BlueprintCallable, Category="Reditus|Party")
++    static bool FinishBattleReserveTurn(AActor* BattleController, AActor* Outgoing, AActor* Incoming);
++
+     UFUNCTION(BlueprintPure, Category="Reditus|Party")
+     static bool CanAddActiveCharacter(UObject* Controller, FName CharacterID);
+ 
+diff --git a/Source/Chapter1Reditus/UI/ReditusPauseMenuStyle.cpp b/Source/Chapter1Reditus/UI/ReditusPauseMenuStyle.cpp
+index 6780d0f884b91849dcfabe14efa6ac7efd4c96ec..0455e74d43107766faa7c2723ba12c708f7e09d5 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPauseMenuStyle.cpp
++++ b/Source/Chapter1Reditus/UI/ReditusPauseMenuStyle.cpp
+@@ -23,6 +23,7 @@
+ #include "Components/TextBlock.h"
+ #include "Containers/Ticker.h"
+ #include "Engine/Texture2D.h"
++#include "GameFramework/PlayerController.h"
+ #include "Styling/CoreStyle.h"
+ #include "UObject/UnrealType.h"
+ 
+@@ -139,10 +140,17 @@ namespace ReditusPauseMenuStylePrivate
+                 for (int32 X = 1; X < 95; ++X)
+                     if (std::min(X, 95 - X) + std::min(Y, 95 - Y) >= 6)
+                         Put(Art, X, Y, Mix(Top, Bottom, Y / 95.f));
+-        const Pixel Edge = bSelected ? Pixel(251, 207, 117) : Pixel(184, 132, 69, bEmpty ? 104 : 217);
++        const Pixel Edge = bSelected ? Pixel(251, 207, 117) : Pixel(184, 132, 69, bEmpty ? 115 : 240);
+         Outline(Art, 1, 5, Pixel(17, 13, 12, bEmpty ? 70 : 197));
+         Outline(Art, 2, 4, Edge);
+-        if (bSelected) Outline(Art, 3, 4, Pixel(219, 153, 63, 165));
++        if (!bEmpty) Outline(Art, 3, 4, bSelected || bPanel ? Pixel(221, 166, 81, 225) : Pixel(144, 98, 48, 197));
++        if (bPanel)
++        {
++            Outline(Art, 5, 4, Pixel(75, 47, 24, 215));
++            const Pixel Rivet(240, 193, 107, 235);
++            for (int32 X : {7, 88})
++                for (int32 Y : {7, 88}) Put(Art, X, Y, Rivet);
++        }
+         Cached = MakeTexture(Art);
+         return Cached.Get();
+     }
+@@ -182,6 +190,15 @@ namespace ReditusPauseMenuStylePrivate
+         return true;
+     }
+ 
++    FSlateBrush PartyShortcut(ReditusPausePromptArt::EShape Shape, const char* Label)
++    {
++        FSlateBrush Brush;
++        Brush.SetResourceObject(MakeTexture(ReditusPausePromptArt::Render({Shape, Label})));
++        Brush.DrawAs = ESlateBrushDrawType::Image;
++        Brush.ImageSize = FVector2D(25.f, 25.f);
++        return Brush;
++    }
++
+     void WatchPromptImage(UImage* Image)
+     {
+         const bool bEmpty = PromptImages.Num() == 0;
+@@ -204,6 +221,15 @@ namespace ReditusPauseMenuStylePrivate
+         return View->WidgetTree ? Cast<WidgetType>(View->WidgetTree->FindWidget(FName(Name))) : nullptr;
+     }
+ 
++    UReditusPartyDestroyControl* FindDestroyControl(UUserWidget* View)
++    {
++        const auto* Layer = Find<UCanvasPanel>(View, TEXT("ReditusPartyPanels"));
++        if (Layer)
++            for (auto* Child : Layer->GetAllChildren())
++                if (auto* Action = Cast<UReditusPartyDestroyControl>(Child)) return Action;
++        return nullptr;
++    }
++
+     bool IsCharacterCard(const UUserWidget* View)
+     {
+         const FName Class = View->GetClass()->GetFName();
+@@ -599,12 +625,16 @@ namespace ReditusPauseMenuStylePrivate
+             Image->SetVisibility(ESlateVisibility::HitTestInvisible);
+             Layer->AddChildToCanvas(Image);
+         }
+-        if (auto* Player = View->GetOwningPlayer())
++        auto* Player = Cast<APlayerController>(UReditusPartyRosterView::GetController(View));
++        if (!Player) Player = View->GetOwningPlayer();
++        if (Player)
+             if (auto* Control = CreateWidget<UReditusPartyDestroyControl>(Player, UReditusPartyDestroyControl::StaticClass(),
+                 TEXT("ReditusPartyDestroy")))
+             {
+-                Control->Configure(View, PartyFrame(FVector2D(190.f, 34.f), EPartyFrame::Card),
+-                    PartyFrame(FVector2D(190.f, 34.f), EPartyFrame::Selected));
++                using ReditusPausePromptArt::EShape;
++                const FVector2D ButtonSize(ReditusPartyCardSizing::DestroyButtonWidth, 40.f);
++                Control->Configure(View, PartyFrame(ButtonSize, EPartyFrame::Card), PartyFrame(ButtonSize, EPartyFrame::Selected),
++                    PartyShortcut(EShape::Key, "z"), PartyShortcut(EShape::Xbox, "x"), PartyShortcut(EShape::Square, ""), Font);
+                 Layer->AddChildToCanvas(Control);
+             }
+         return Layer;
+@@ -697,18 +727,27 @@ namespace ReditusPauseMenuStylePrivate
+                 FVector2D(InnerWidth, Layout.Card.Height + 2.f * CardPadding));
+             PlacePartyWidget(Panel, Reserves, FVector2D(ContentX, Layout.Top + Layout.ReserveTop),
+                 FVector2D(InnerWidth, Layout.ReserveHeight));
+-            if (auto* Control = Find<UReditusPartyDestroyControl>(View, TEXT("ReditusPartyDestroy")))
++            if (auto* Control = FindDestroyControl(View))
+                 PlacePartyWidget(Panel, Control,
+-                    FVector2D(ContentX, Layout.Top + Layout.ReserveTop + Layout.ReserveHeight + 5.f),
+-                    FVector2D(FMath::Min(InnerWidth, 190.f), Layout.HeaderHeight - 7.f), 2);
++                    FVector2D(ContentX + CardPadding, Layout.Top + Layout.ReserveTop + Layout.ReserveHeight + 5.f),
++                    FVector2D(FMath::Min(InnerWidth - CardPadding, DestroyButtonWidth), FMath::Max(30.f, Layout.HeaderHeight - 7.f)), 2);
+         }
+ 
+         Active->SetOrientation(Orient_Horizontal);
+         Active->SetScrollBarVisibility(ESlateVisibility::Collapsed);
+         Reserves->SetOrientation(Orient_Vertical);
+-        Reserves->SetScrollBarVisibility(ESlateVisibility::Visible);
++        Reserves->SetScrollBarVisibility(!Panel || Layout.bReserveOverflows ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+         Reserves->SetScrollbarThickness(FVector2D(6.f, 6.f));
+         Reserves->SetScrollbarPadding(FMargin(1.f));
++        UWidget* GridContainer = Grid;
++        while (GridContainer && GridContainer->GetParent() != Reserves)
++            GridContainer = GridContainer->GetParent();
++        if (auto* Content = GridContainer ? Cast<UScrollBoxSlot>(GridContainer->Slot) : nullptr)
++        {
++            Content->SetPadding(FMargin(0.f));
++            Content->SetHorizontalAlignment(HAlign_Left);
++            Content->SetVerticalAlignment(VAlign_Top);
++        }
+         const float Width = FMath::Max(0.f, Active->GetCachedGeometry().GetLocalSize().X);
+         const auto Card = Panel ? Layout.Card : ForColumns(Width > 0.f ? Width : Page.X * 0.47f, ReserveColumns, true);
+         SizeCards(View, Active, Card,
+@@ -780,7 +819,7 @@ void UReditusPauseMenuStyle::OpenDestroyRobotConfirmation(UUserWidget* View)
+ {
+     using namespace ReditusPauseMenuStylePrivate;
+     if (IsValid(View))
+-        if (auto* Control = Find<UReditusPartyDestroyControl>(View, TEXT("ReditusPartyDestroy")))
++        if (auto* Control = FindDestroyControl(View))
+             Control->OpenConfirmation();
+ }
+ 
+@@ -812,7 +851,7 @@ void UReditusPauseMenuStyle::LayoutPauseParty(UUserWidget* View)
+             Capacity = Limit;
+             Story = Pending;
+         }
+-        if (auto* Control = Find<UReditusPartyDestroyControl>(Menu, TEXT("ReditusPartyDestroy"))) Control->Refresh();
++        if (auto* Control = FindDestroyControl(Menu)) Control->Refresh();
+         return true;
+     }), 0.10f);
+ }
+diff --git a/Source/Chapter1Reditus/UI/ReditusPausePromptArt.h b/Source/Chapter1Reditus/UI/ReditusPausePromptArt.h
+index 8ea472ddc3cd380d5dd1ac15510165d868f14b77..c0bba6895b69c69000f0dae5df0c374efbb30270 100644
+--- a/Source/Chapter1Reditus/UI/ReditusPausePromptArt.h
++++ b/Source/Chapter1Reditus/UI/ReditusPausePromptArt.h
+@@ -61,6 +61,14 @@ namespace ReditusPausePromptArt
+         return 0;
+     }
+ 
++    inline const char* FullWidthKeyLetter(const std::string& Label)
++    {
++        if (Label == "q") return "01110" "10001" "10001" "10001" "10101" "10010" "01101";
++        if (Label == "x") return "10001" "10001" "01010" "00100" "01010" "10001" "10001";
++        if (Label == "z") return "11111" "00001" "00010" "00100" "01000" "10000" "11111";
++        return nullptr;
++    }
++
+     inline ReditusHUDSkin::Image Render(const FPrompt& Prompt)
+     {
+         using namespace ReditusHUDSkin;
+@@ -80,7 +88,16 @@ namespace ReditusPausePromptArt
+                     Mix(Pixel(42, 32, 25, 246), Pixel(13, 14, 19, 246), Y / 47.f));
+             }
+         const Pixel Mark(248, 230, 193);
+-        if (!Prompt.Label.empty())
++        if (const char* Wide = FullWidthKeyLetter(Prompt.Label))
++        {
++            constexpr int Scale = 4;
++            constexpr int Left = (Size - 5 * Scale) / 2;
++            constexpr int Top = (Size - 7 * Scale) / 2;
++            for (int Y = 0; Y < 7 * Scale; ++Y)
++                for (int X = 0; X < 5 * Scale; ++X)
++                    if (Wide[(Y / Scale) * 5 + X / Scale] == '1') Put(Badge, Left + X, Top + Y, Mark);
++        }
++        else if (!Prompt.Label.empty())
+         {
+             const auto Count = static_cast<int>(Prompt.Label.size());
+             const int Scale = Count == 1 ? 5 : Count < 4 ? 3 : 2;

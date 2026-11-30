@@ -28,7 +28,7 @@ using ReditusFocusShotRules::EResult;
 
 namespace
 {
-    const FLinearColor Ink(0.008f, 0.016f, 0.035f, 1.f);
+    const FLinearColor FocusShotOutlineColor(0.008f, 0.016f, 0.035f, 1.f);
     const FLinearColor Cyan(0.22f, 0.90f, 1.f, 1.f);
     const FLinearColor Amber(1.f, 0.64f, 0.14f, 1.f);
     const FLinearColor White(0.95f, 0.98f, 1.f, 1.f);
@@ -101,7 +101,7 @@ namespace
     {
         const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", Size);
         FSlateDrawElement::MakeText(Out, Layer, G.ToPaintGeometry(FVector2D(450.f, 36.f),
-            FSlateLayoutTransform(P + FVector2D(1.f, 2.f))), Label, Font, ESlateDrawEffect::None, Ink);
+            FSlateLayoutTransform(P + FVector2D(1.f, 2.f))), Label, Font, ESlateDrawEffect::None, FocusShotOutlineColor);
         FSlateDrawElement::MakeText(Out, Layer + 1, G.ToPaintGeometry(FVector2D(450.f, 36.f),
             FSlateLayoutTransform(P)), Label, Font, ESlateDrawEffect::None, Color);
     }
@@ -140,7 +140,7 @@ public:
                 const float Angle = (2.f * PI * I) / 36.f;
                 Circle.Add(S->WeakSpotScreen + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * S->WeakSpot.HitRadius);
             }
-            Line(Out, G, Layer, Circle, Ink, 6.f);
+            Line(Out, G, Layer, Circle, FocusShotOutlineColor, 6.f);
             Line(Out, G, Layer + 1, MoveTemp(Circle), Amber, 2.5f);
         }
 
@@ -152,7 +152,7 @@ public:
         {
             TArray<FVector2D> Corner = { S->Reticle + FVector2D(X * Gap, Y * Edge),
                 S->Reticle + FVector2D(X * Edge, Y * Edge), S->Reticle + FVector2D(X * Edge, Y * Gap) };
-            Line(Out, G, Layer + 4, Corner, Ink, 7.f);
+            Line(Out, G, Layer + 4, Corner, FocusShotOutlineColor, 7.f);
             Line(Out, G, Layer + 5, MoveTemp(Corner), ReticleColor, bOnWeakSpot ? 4.f : 3.f);
         }
 
@@ -160,7 +160,7 @@ public:
         const float Y = 30.f;
         const FVector2D BarStart(X, Y + 53.f);
         const float Fraction = FMath::Clamp(1.f - S->Elapsed / S->TotalAimTime, 0.f, 1.f);
-        Line(Out, G, Layer + 6, {BarStart, BarStart + FVector2D(248.f, 0.f)}, Ink, 9.f);
+        Line(Out, G, Layer + 6, {BarStart, BarStart + FVector2D(248.f, 0.f)}, FocusShotOutlineColor, 9.f);
         if (Fraction > 0.f)
             Line(Out, G, Layer + 7, {BarStart, BarStart + FVector2D(248.f * Fraction, 0.f)},
                 Fraction < 0.25f ? Amber : Cyan, 4.f);
