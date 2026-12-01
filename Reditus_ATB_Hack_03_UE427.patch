@@ -1,0 +1,93 @@
+diff --git a/Source/Chapter1Reditus/ATB/ReditusATBComponent.cpp b/Source/Chapter1Reditus/ATB/ReditusATBComponent.cpp
+--- a/Source/Chapter1Reditus/ATB/ReditusATBComponent.cpp
++++ b/Source/Chapter1Reditus/ATB/ReditusATBComponent.cpp
+@@ -1,3 +1,4 @@
+ #include "ReditusATBComponent.h"
++#include "ReditusHackTargeting.h"
+ #include "ReditusATBCore.h"
+ #include "ReditusAmpRules.h"
+@@ -33,4 +34,29 @@
+         return Result;
+     }
++    const FName ActiveHackTargetMode(TEXT("HackRecruitmentStarted"));
++
++    bool BeginQueuedHack(AActor* BattleController, const FReditusATBAction& Action)
++    {
++        if (!IsValid(BattleController) || !IsLegacyPlayer(Action.Unit) || Action.Targets.Num()!=1 ||
++            ReditusHackTargeting::HasFlag(Action.Unit,TEXT("Is Confused")) ||
++            ReditusHackTargeting::HasFlag(Action.Unit,TEXT("IsBerserk??"))) return false;
++
++        const auto* EncounterField=FindFProperty<FObjectPropertyBase>(BattleController->GetClass(),TEXT("currentBattle"));
++        UObject* Encounter=EncounterField ? EncounterField->GetObjectPropertyValue_InContainer(BattleController) : nullptr;
++        UObject* Player=ReditusHackTargeting::PlayerController(BattleController);
++        AActor* Target=Action.Targets[0];
++        // Keep the confirmed robot. If it has left battle or its status has
++        // changed, return the turn instead of opening a different dialogue.
++        return ActorList(Encounter,TEXT("enemyUnits")).Contains(Target) &&
++            ReditusHackTargeting::CanChooseTarget(Target,Player) &&
++            ReditusHackTargeting::SetRecruitmentActive(Player,true);
++    }
++
++    void FinishQueuedHack(AActor* BattleController, const FReditusATBAction& Action)
++    {
++        if (Action.TargetMode==ActiveHackTargetMode)
++            ReditusHackTargeting::SetRecruitmentActive(ReditusHackTargeting::PlayerController(BattleController),false);
++    }
++
+     double ReadNumber(const UObject* Object,FName PropertyName,double Fallback)
+     {
+@@ -394,5 +420,9 @@
+     Scheduler->Remove(*Found);
+     UnitIDs.Remove(Unit); SpeedOverrides.Remove(Unit); TimingEffects.Remove(Unit);
+-    if (bHadStarted) RemoveLegacyActionEndBinding(Unit,GetOwner());
++    if (bHadStarted)
++    {
++        FinishQueuedHack(GetOwner(),Removed);
++        RemoveLegacyActionEndBinding(Unit,GetOwner());
++    }
+     if (IsValid(Unit))
+         if (auto* Health=Unit->FindComponentByClass<UReditusRollingHPComponent>())
+@@ -446,5 +476,9 @@
+         ClearEnemyAmpParticle(Action);
+         const bool bHadStarted=Action.bExecutionDispatched;
+-        if (bHadStarted) RemoveLegacyActionEndBinding(Action.Unit,GetOwner());
++        if (bHadStarted)
++        {
++            FinishQueuedHack(GetOwner(),Action);
++            RemoveLegacyActionEndBinding(Action.Unit,GetOwner());
++        }
+         OnActionCancelled.Broadcast(Action,bHadStarted);
+     }
+@@ -851,4 +885,5 @@
+     Saved.ManagedEnemyAmpParticle.Reset();
+     Saved.AmpCommitted = CommittedAmp;
++    if (Saved.TargetMode==ReditusHackTargeting::TargetMode()) Saved.AmpCommitted=0;
+     PendingActions.Add(Token,Saved); ActionToken=Token;
+     return true;
+@@ -875,4 +910,5 @@
+     if (FReditusATBAction* Action=PendingActions.Find(ActionToken))
+     {
++        FinishQueuedHack(GetOwner(),*Action);
+         ClearEnemyAmpParticle(*Action);
+         ClearAmpParticle(Action->Unit);
+@@ -892,4 +928,5 @@
+     if (PendingActions.RemoveAndCopyValue(ActionToken,Removed))
+     {
++        FinishQueuedHack(GetOwner(),Removed);
+         ClearEnemyAmpParticle(Removed);
+         RefundProfiledEnemyAmp(Removed);
+@@ -978,4 +1015,14 @@
+     // Native enemy AMP already scales each hit using the spent points.
+     if (Copy.bManagedEnemyAmp) Copy.AmpCommitted = 0;
++    if (Copy.TargetMode==ReditusHackTargeting::TargetMode())
++    {
++        FReditusATBAction* Hack=PendingActions.Find(Copy.ActionToken);
++        if (!Hack || !BeginQueuedHack(GetOwner(),Copy))
++        {
++            RejectAction(Copy.ActionToken);
++            return;
++        }
++        Hack->TargetMode=ActiveHackTargetMode;
++    }
+     OnExecuteActionRequested.Broadcast(Copy);
+ }

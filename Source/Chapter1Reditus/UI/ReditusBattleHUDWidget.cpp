@@ -1,4 +1,5 @@
 #include "ReditusBattleHUDWidget.h"
+#include "../ATB/ReditusHackTargeting.h"
 #include "ReditusBattleHUDPolicy.h"
 #include "ReditusBattleHUDInputPolicy.h"
 #include "ReditusBattleHUDSkin.h"
@@ -168,6 +169,17 @@ namespace
             Release && Release->NumParms == 0;
     }
 
+    FName HackDialogueAction(const FKey& Key)
+    {
+        if (Key == EKeys::Up || Key == EKeys::W || Key == EKeys::Gamepad_DPad_Up || Key == EKeys::Gamepad_LeftStick_Up)
+            return TEXT("MenuUp");
+        if (Key == EKeys::Down || Key == EKeys::S || Key == EKeys::Gamepad_DPad_Down || Key == EKeys::Gamepad_LeftStick_Down)
+            return TEXT("MenuDown");
+        if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom)
+            return TEXT("MenuConfirm");
+        return NAME_None;
+    }
+
     /** Captures only the owning battle's keys inside the game widget path.
      * Menus and gameplay clicks share the same RequestCommand route.
      */
@@ -182,6 +194,11 @@ namespace
         virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
         {
             if (!CanObserve(Event.GetUserIndex())) return false;
+            if (ReditusHackTargeting::IsRecruitmentActive(HUD->GetOwningPlayer()))
+            {
+                if (!Event.IsRepeat()) HUD->ObserveKey(Event.GetKey());
+                return RouteHackKey(Event.GetKey(), Event.IsRepeat());
+            }
             if (!Event.IsRepeat()) HUD->ObserveKey(Event.GetKey());
             if (CaptureOdinChargePress(Event)) return true;
             if (HUD->bCaptureBattleInput && HUD->HasGameInputFocus())
@@ -192,6 +209,7 @@ namespace
         }
         virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event) override
         {
+            if (CanObserve(Event.GetUserIndex()) && HackKeysDown.Remove(Event.GetKey()) > 0) return true;
             if (!CanObserve(Event.GetUserIndex())) return false;
             const FKey Key = Event.GetKey();
             if (OdinKeysDown.Remove(Key) > 0)
@@ -207,6 +225,23 @@ namespace
             const float Value = Event.GetAnalogValue();
             const float Previous = PreviousAxes.FindRef(Event.GetKey());
             PreviousAxes.Add(Event.GetKey(), Value);
+            if (CanObserve(Event.GetUserIndex()) && Event.GetKey() == EKeys::Gamepad_LeftY)
+            {
+                const int32 Up = ReditusHUDInputPolicy::TriggerEdge(FMath::Max(0.f, Previous), FMath::Max(0.f, Value));
+                const int32 Down = ReditusHUDInputPolicy::TriggerEdge(FMath::Max(0.f, -Previous), FMath::Max(0.f, -Value));
+                if (Up < 0) HackKeysDown.Remove(EKeys::Gamepad_LeftStick_Up);
+                if (Down < 0) HackKeysDown.Remove(EKeys::Gamepad_LeftStick_Down);
+                if (ReditusHackTargeting::IsRecruitmentActive(HUD->GetOwningPlayer()))
+                {
+                    const FKey Direction = Up > 0 ? EKeys::Gamepad_LeftStick_Up : Down > 0 ? EKeys::Gamepad_LeftStick_Down : FKey();
+                    if (Direction.IsValid())
+                    {
+                        HUD->ObserveKey(Direction);
+                        return RouteHackKey(Direction, false);
+                    }
+                    return HackKeysDown.Contains(EKeys::Gamepad_LeftStick_Up) || HackKeysDown.Contains(EKeys::Gamepad_LeftStick_Down);
+                }
+            }
             if (CanObserve(Event.GetUserIndex()) && ReditusHUDPolicy::MeaningfulAnalog(Previous, Value))
                 HUD->ObserveKey(Event.GetKey());
             if ((FMath::Abs(Value)>0.30f || FMath::Abs(Previous)>0.30f) && CanObserve(Event.GetUserIndex()) && HUD->bCaptureBattleInput && HUD->HasGameInputFocus())
@@ -224,6 +259,21 @@ namespace
             return false;
         }
     private:
+        TSet<FKey> HackKeysDown;
+
+        bool RouteHackKey(const FKey& Key, bool bRepeat)
+        {
+            const FName Action = HackDialogueAction(Key);
+            if (Action.IsNone() || !HUD->HasGameInputFocus(true) || !HUD->GameplayInputRouter.IsBound()) return false;
+            const bool bOwned = HackKeysDown.Contains(Key);
+            // Slate can deliver the same stick push as both a key edge and an analog threshold.
+            if ((!bRepeat && bOwned) || (bRepeat && (!bOwned || Action == TEXT("MenuConfirm"))))
+                return true;
+            if (!HUD->GameplayInputRouter.Execute(Action, Key)) return false;
+            HackKeysDown.Add(Key);
+            return true;
+        }
+
         TWeakObjectPtr<UReditusBattleHUDWidget> HUD;
         TMap<FKey,float> PreviousAxes;
         TSet<FKey> OdinKeysDown;
@@ -950,6 +1000,7 @@ void UReditusBattleHUDWidget::SetPartySnapshot(const TArray<FReditusBattleHUDUni
 
 bool UReditusBattleHUDWidget::SelectReadyUnit(AActor* Unit)
 {
+    if (ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     const int32 Index = Party.IndexOfByPredicate([Unit](const FReditusBattleHUDUnit& Data) {
         return Data.Unit == Unit && IsValid(Unit) && Data.HP>0.f && Data.bCanAct && Data.bReadyForCommands && !Data.bQueued;
     });
@@ -1393,7 +1444,8 @@ bool UReditusBattleHUDWidget::RouteGameplayInput(FName Action, FKey Key)
 
 bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) const
 {
-    if (bInputSuspended || UGameplayStatics::IsGamePaused(this)) return false;
+    if (bInputSuspended || UGameplayStatics::IsGamePaused(this) ||
+        ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     if (Command==EReditusHUDCommand::CycleBattleSpeed) return true;
     if (Command==EReditusHUDCommand::Block) return IsValid(GetOwningPlayer());
     if (Command==EReditusHUDCommand::Cancel) return IsMenuOpen() || (bTargetSelectionActive && IsValid(GetSelectedUnit()));
@@ -1550,7 +1602,8 @@ bool UReditusBattleHUDWidget::CycleReadyAlly()
 
 bool UReditusBattleHUDWidget::CanChooseMenuEntry() const
 {
-    if (bInputSuspended || UGameplayStatics::IsGamePaused(this)) return false;
+    if (bInputSuspended || UGameplayStatics::IsGamePaused(this) ||
+        ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     const FReditusBattleHUDUnit* Data=Selected();
     return Data && Data->Unit==MenuOwner && ReditusHUDPolicy::CanCommand(IsValid(Data->Unit),Data->HP,
         Data->bCanAct,Data->bReadyForCommands,bCommandsEnabled);
@@ -1687,6 +1740,7 @@ void UReditusBattleHUDWidget::SetHostedMenu(UUserWidget* Menu)
 
 void UReditusBattleHUDWidget::FocusCommands()
 {
+    if (ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return;
     if (GetOwningPlayer() && IsInViewport() && !bInputSuspended && !UGameplayStatics::IsGamePaused(this) && !bReactionWindow && !bTargetSelectionActive && (bCommandsEnabled || bListOpen))
     {
         FInputModeGameAndUI Mode;
@@ -1983,7 +2037,8 @@ void UReditusBattleHUDWidget::RefreshGlyphs()
 
 bool UReditusBattleHUDWidget::HasGameInputFocus(bool bAllowFocusHandoff) const
 {
-    if (bInputSuspended || !IsInViewport() || !GetOwningPlayer() || UGameplayStatics::IsGamePaused(this) || !FSlateApplication::IsInitialized()) return false;
+    if (bInputSuspended || !IsInViewport() || !GetOwningPlayer() || !FSlateApplication::IsInitialized()) return false;
+    if (UGameplayStatics::IsGamePaused(this) && !ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     const ULocalPlayer* Local=GetOwningLocalPlayer();
     if (!Local || !Local->ViewportClient) return false;
     const TSharedPtr<SViewport> ViewportWidget=Local->ViewportClient->GetGameViewportWidget();
@@ -2038,7 +2093,8 @@ bool UReditusBattleHUDWidget::HandleTimedAttackKeyDown(FKey Key,bool bRepeat)
 
 bool UReditusBattleHUDWidget::HandleBattleKeyDown(FKey Key,bool bRepeat)
 {
-    if (bInputSuspended || !IsInViewport() || UGameplayStatics::IsGamePaused(this)) return false;
+    if (bInputSuspended || !IsInViewport() || UGameplayStatics::IsGamePaused(this) ||
+        ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     ObserveKey(Key);
     if (!bRepeat)
     {

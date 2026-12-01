@@ -1,4 +1,5 @@
 #include "ReditusATBComponent.h"
+#include "ReditusHackTargeting.h"
 #include "ReditusATBCore.h"
 #include "ReditusAmpRules.h"
 #include "Components/SceneComponent.h"
@@ -32,6 +33,31 @@ namespace
             if (auto* Actor=Cast<AActor>(Item->GetObjectPropertyValue(Array.GetRawPtr(Index)))) Result.AddUnique(Actor);
         return Result;
     }
+    const FName ActiveHackTargetMode(TEXT("HackRecruitmentStarted"));
+
+    bool BeginQueuedHack(AActor* BattleController, const FReditusATBAction& Action)
+    {
+        if (!IsValid(BattleController) || !IsLegacyPlayer(Action.Unit) || Action.Targets.Num()!=1 ||
+            ReditusHackTargeting::HasFlag(Action.Unit,TEXT("Is Confused")) ||
+            ReditusHackTargeting::HasFlag(Action.Unit,TEXT("IsBerserk??"))) return false;
+
+        const auto* EncounterField=FindFProperty<FObjectPropertyBase>(BattleController->GetClass(),TEXT("currentBattle"));
+        UObject* Encounter=EncounterField ? EncounterField->GetObjectPropertyValue_InContainer(BattleController) : nullptr;
+        UObject* Player=ReditusHackTargeting::PlayerController(BattleController);
+        AActor* Target=Action.Targets[0];
+        // Keep the confirmed robot. If it has left battle or its status has
+        // changed, return the turn instead of opening a different dialogue.
+        return ActorList(Encounter,TEXT("enemyUnits")).Contains(Target) &&
+            ReditusHackTargeting::CanChooseTarget(Target,Player) &&
+            ReditusHackTargeting::SetRecruitmentActive(Player,true);
+    }
+
+    void FinishQueuedHack(AActor* BattleController, const FReditusATBAction& Action)
+    {
+        if (Action.TargetMode==ActiveHackTargetMode)
+            ReditusHackTargeting::SetRecruitmentActive(ReditusHackTargeting::PlayerController(BattleController),false);
+    }
+
     double ReadNumber(const UObject* Object,FName PropertyName,double Fallback)
     {
         if (!IsValid(Object)) return Fallback;
@@ -416,7 +442,11 @@ void UReditusATBComponent::UnregisterUnit(AActor* Unit)
     }
     Scheduler->Remove(*Found);
     UnitIDs.Remove(Unit); SpeedOverrides.Remove(Unit); TimingEffects.Remove(Unit);
-    if (bHadStarted) RemoveLegacyActionEndBinding(Unit,GetOwner());
+    if (bHadStarted)
+    {
+        FinishQueuedHack(GetOwner(),Removed);
+        RemoveLegacyActionEndBinding(Unit,GetOwner());
+    }
     if (IsValid(Unit))
         if (auto* Health=Unit->FindComponentByClass<UReditusRollingHPComponent>())
         {
@@ -468,7 +498,11 @@ void UReditusATBComponent::StopATB()
     {
         ClearEnemyAmpParticle(Action);
         const bool bHadStarted=Action.bExecutionDispatched;
-        if (bHadStarted) RemoveLegacyActionEndBinding(Action.Unit,GetOwner());
+        if (bHadStarted)
+        {
+            FinishQueuedHack(GetOwner(),Action);
+            RemoveLegacyActionEndBinding(Action.Unit,GetOwner());
+        }
         OnActionCancelled.Broadcast(Action,bHadStarted);
     }
     bStopping=false;
@@ -873,6 +907,7 @@ bool UReditusATBComponent::SubmitAction(const FReditusATBAction& Action,int32& A
     Saved.EnemyAmpBeatTimeRemaining = 0.0;
     Saved.ManagedEnemyAmpParticle.Reset();
     Saved.AmpCommitted = CommittedAmp;
+    if (Saved.TargetMode==ReditusHackTargeting::TargetMode()) Saved.AmpCommitted=0;
     PendingActions.Add(Token,Saved); ActionToken=Token;
     return true;
 }
@@ -897,6 +932,7 @@ bool UReditusATBComponent::CompleteAction(int32 ActionToken)
     // ATB actions can bypass the legacy command nodes that turn off AMP FX.
     if (FReditusATBAction* Action=PendingActions.Find(ActionToken))
     {
+        FinishQueuedHack(GetOwner(),*Action);
         ClearEnemyAmpParticle(*Action);
         ClearAmpParticle(Action->Unit);
     }
@@ -914,6 +950,7 @@ bool UReditusATBComponent::RejectAction(int32 ActionToken)
     FReditusATBAction Removed;
     if (PendingActions.RemoveAndCopyValue(ActionToken,Removed))
     {
+        FinishQueuedHack(GetOwner(),Removed);
         ClearEnemyAmpParticle(Removed);
         RefundProfiledEnemyAmp(Removed);
         OnActionCancelled.Broadcast(Removed,false);
@@ -1000,6 +1037,16 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
     // The legacy controller copies AmpCommitted into CurrentAmpPointsInPlay.
     // Native enemy AMP already scales each hit using the spent points.
     if (Copy.bManagedEnemyAmp) Copy.AmpCommitted = 0;
+    if (Copy.TargetMode==ReditusHackTargeting::TargetMode())
+    {
+        FReditusATBAction* Hack=PendingActions.Find(Copy.ActionToken);
+        if (!Hack || !BeginQueuedHack(GetOwner(),Copy))
+        {
+            RejectAction(Copy.ActionToken);
+            return;
+        }
+        Hack->TargetMode=ActiveHackTargetMode;
+    }
     OnExecuteActionRequested.Broadcast(Copy);
 }
 

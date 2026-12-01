@@ -4,6 +4,7 @@
 #include "ReditusBattleHUDInputPolicy.h"
 #if __has_include("../ATB/ReditusATBComponent.h")
 #include "../ATB/ReditusATBComponent.h"
+#include "../ATB/ReditusHackTargeting.h"
 #include "ReditusPartyRosterView.h"
 #define REDITUS_HUD_HAS_ATB 1
 #else
@@ -26,6 +27,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "PaperSprite.h"
+#include "TimerManager.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
@@ -658,7 +660,7 @@ namespace
         FName Mode=NAME_None;
     };
 
-    bool ProjectAllyTargetScreenX(AActor* Unit,APlayerController* PlayerController,float& ScreenX)
+    bool ProjectTargetScreenX(AActor* Unit,APlayerController* PlayerController,float& ScreenX)
     {
         if (!IsValid(Unit) || !IsValid(PlayerController)) return false;
         const auto Project=[PlayerController,&ScreenX](const FVector& Anchor)
@@ -682,34 +684,33 @@ namespace
         return Project(Unit->GetActorLocation());
     }
 
-    void OrderAlliesOnScreen(TArray<AActor*>& Allies,APlayerController* PlayerController)
+    void OrderTargetsOnScreen(TArray<AActor*>& Units,APlayerController* PlayerController)
     {
-        if (!IsValid(PlayerController) || Allies.Num()<2) return;
-        struct FProjectedAlly
+        if (!IsValid(PlayerController) || Units.Num()<2) return;
+        struct FProjectedUnit
         {
             AActor* Unit=nullptr;
             float ScreenX=0.f;
             int32 OriginalIndex=0;
         };
-        TArray<FProjectedAlly> Projected;
+        TArray<FProjectedUnit> Projected;
         TArray<int32> ProjectedSlots;
-        for (int32 Index=0; Index<Allies.Num(); ++Index)
+        for (int32 Index=0; Index<Units.Num(); ++Index)
         {
-            AActor* Unit=Allies[Index];
+            AActor* Unit=Units[Index];
             float ScreenX=0.f;
-            // An unprojectable actor must not disable ordering for every ally.
             // Keep only that actor's original slot while sorting known positions.
-            if (!ProjectAllyTargetScreenX(Unit,PlayerController,ScreenX)) continue;
-            FProjectedAlly& Entry=Projected.AddDefaulted_GetRef();
+            if (!ProjectTargetScreenX(Unit,PlayerController,ScreenX)) continue;
+            FProjectedUnit& Entry=Projected.AddDefaulted_GetRef();
             Entry.Unit=Unit; Entry.ScreenX=ScreenX; Entry.OriginalIndex=Index;
             ProjectedSlots.Add(Index);
         }
-        Projected.Sort([](const FProjectedAlly& A,const FProjectedAlly& B)
+        Projected.Sort([](const FProjectedUnit& A,const FProjectedUnit& B)
         {
             return A.ScreenX<B.ScreenX || (A.ScreenX==B.ScreenX && A.OriginalIndex<B.OriginalIndex);
         });
         for (int32 Index=0; Index<ProjectedSlots.Num(); ++Index)
-            Allies[ProjectedSlots[Index]]=Projected[Index].Unit;
+            Units[ProjectedSlots[Index]]=Projected[Index].Unit;
     }
 
     FHUDActionTargets ListTargets(AActor* Controller,AActor* Owner,EReditusHUDCommand Command,const FHUDTableRow& Row,
@@ -717,8 +718,18 @@ namespace
     {
         FHUDActionTargets Result;
         UObject* Battle=ObjectValue(Controller,TEXT("currentBattle"));
-        TArray<AActor*> Allies;
         const TArray<AActor*> Enemies=Actors(Battle,TEXT("enemyUnits"));
+        if (Command==EReditusHUDCommand::Hack)
+        {
+            const UObject* RosterOwner=ReditusHackTargeting::PlayerController(Controller);
+            Result.Mode=ReditusHackTargeting::TargetMode();
+            for (AActor* Enemy:Enemies)
+                if (ReditusHackTargeting::CanChooseTarget(Enemy,RosterOwner)) Result.Units.Add(Enemy);
+            OrderTargetsOnScreen(Result.Units,PlayerController);
+            if (Result.Units.Num()>0) Result.Initial=Result.Units[0];
+            return Result;
+        }
+        TArray<AActor*> Allies;
         for (const auto& Card:Cards) if (IsValid(Card.Unit)) Allies.AddUnique(Card.Unit);
         for (AActor* Unit:Actors(Battle,TEXT("playerUnits"))) Allies.AddUnique(Unit);
         const bool bItem=Command==EReditusHUDCommand::Items;
@@ -779,7 +790,7 @@ namespace
             Allies.AddUnique(Owner);
             if (Scope==5)
             {
-                OrderAlliesOnScreen(Allies,PlayerController);
+                OrderTargetsOnScreen(Allies,PlayerController);
                 Append(Allies,false);
             }
             else
@@ -787,7 +798,7 @@ namespace
                 // Filter first: an excluded KO/off-camera unit is not a target
                 // and cannot decide the living party's navigation order.
                 Append(Allies,false);
-                OrderAlliesOnScreen(Result.Units,PlayerController);
+                OrderTargetsOnScreen(Result.Units,PlayerController);
             }
         }
         if (Result.Units.Num()>0)
@@ -946,6 +957,10 @@ namespace
     }
 }
 
+#if REDITUS_HUD_HAS_ATB
+#include "ReditusHackNegotiationPrivate.h"
+#endif
+
 UReditusBattleHUDPresenterComponent::UReditusBattleHUDPresenterComponent()
 {
     PrimaryComponentTick.bCanEverTick=true;
@@ -960,10 +975,10 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
 {
     if (IsValid(HUD))
     {
-        RevealBattleUnits(GetOwner());
+        if (HUD->IsInViewport()) RevealBattleUnits(GetOwner());
         return HUD;
     }
-    if (!IsValid(PlayerController) || !PlayerController->IsLocalController() || !WidgetClass)
+    if (!IsValid(PlayerController) || !PlayerController->IsLocalController() || !WidgetClass || !GetWorld())
     {
         RevealBattleUnits(GetOwner());
         return nullptr;
@@ -977,26 +992,37 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
     }
     HUD->CommandRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::HandleCommand);
     HUD->GameplayInputRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::ForwardGameplayInput);
+    UE_LOG(LogReditusBattleHUD, Log, TEXT("Hack negotiation v3 loaded."));
     HUD->SelectionRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::SelectCommandUnit);
     HUD->OnSelectedUnitChanged.AddUniqueDynamic(this,&UReditusBattleHUDPresenterComponent::HandleSelection);
     HUD->OnInputDeviceChanged.AddUniqueDynamic(this,&UReditusBattleHUDPresenterComponent::HandleDevice);
     HUD->OnMenuEntryChosen.AddUniqueDynamic(this,&UReditusBattleHUDPresenterComponent::HandleNativeMenuChosen);
     HUD->OnMenuCancelled.AddUniqueDynamic(this,&UReditusBattleHUDPresenterComponent::HandleNativeMenuCancelled);
     HUD->SetInputDevice(Boolean(Player,TEXT("IsUsingKeyboard"),true) ? EReditusHUDInputDevice::KeyboardMouse : EReditusHUDInputDevice::Xbox);
-    if (!HUD->AddToPlayerScreen(ZOrder))
+    // Blueprint callers can still attach the returned widget in the same execution chain.
+    // Let that finish, then attach only if nobody has done so.
+    const TWeakObjectPtr<UReditusBattleHUDPresenterComponent> Presenter(this);
+    const TWeakObjectPtr<UReditusBattleHUDWidget> Widget(HUD);
+    GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([Presenter, Widget, ZOrder]()
     {
-        HUD=nullptr;
-        RevealBattleUnits(GetOwner());
-        return nullptr;
-    }
-    RevealBattleUnits(GetOwner());
-    if (bSetGameAndUIInputMode)
-    {
-        FInputModeGameAndUI Mode;
-        Mode.SetWidgetToFocus(HUD->TakeWidget());
-        Mode.SetHideCursorDuringCapture(false);
-        Player->SetInputMode(Mode);
-    }
+        auto* Owner = Presenter.Get();
+        auto* Screen = Widget.Get();
+        if (!Owner || !Screen || Owner->HUD != Screen) return;
+        if (!Screen->IsInViewport() && !Screen->AddToPlayerScreen(ZOrder))
+        {
+            Owner->DestroyBattleHUD();
+            return;
+        }
+        RevealBattleUnits(Owner->GetOwner());
+        if (Owner->bSetGameAndUIInputMode && IsValid(Owner->Player) && Screen->IsVisible())
+        {
+            FInputModeGameAndUI Mode;
+            Mode.SetWidgetToFocus(Screen->TakeWidget());
+            Mode.SetHideCursorDuringCapture(false);
+            Owner->Player->SetInputMode(Mode);
+        }
+        Owner->RefreshBattleHUD();
+    }));
     ApplyCombatInputProfile();
     RefreshBattleHUD();
     return HUD;
@@ -1004,6 +1030,9 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
 
 void UReditusBattleHUDPresenterComponent::DestroyBattleHUD()
 {
+#if REDITUS_HUD_HAS_ATB
+    EndHackScene(this, Player, false, false);
+#endif
     RevealBattleUnits(GetOwner());
     SynchronizeCommandSelectionEffects(nullptr);
     RestoreCombatInputProfile();
@@ -1576,6 +1605,7 @@ bool UReditusBattleHUDPresenterComponent::RouteATBListTargetInput(FName ActionNa
     if (Boolean(Unit,TEXT("isInputBlocked"))) return true;
 
     const bool bItem=DraftCommand==EReditusHUDCommand::Items;
+    const bool bHack=DraftCommand==EReditusHUDCommand::Hack;
     const FHUDTableRow Row(bItem ? ItemDescriptions : SkillDescriptions,DraftActionID);
     const auto Targets=ListTargets(GetOwner(),Unit,DraftCommand,Row,DisplaySlots,Player);
     if (Targets.Units.Num()==0)
@@ -1589,8 +1619,7 @@ bool UReditusBattleHUDPresenterComponent::RouteATBListTargetInput(FName ActionNa
     const int32 OldIndex=Targets.Units.IndexOfByKey(Target);
     if (!Targets.bGroup && (!bConfirm || OldIndex==INDEX_NONE))
     {
-        // Allies are sorted from screen-left to screen-right. Do not invert
-        // the already-correct joystick/key direction a second time.
+        // Move in the same direction as the target order on screen.
         const int32 Step=bBackward ? -1 : 1;
         const int32 Next=OldIndex==INDEX_NONE ? Targets.Units.IndexOfByKey(Targets.Initial) :
             (OldIndex+Targets.Units.Num()+Step) % Targets.Units.Num();
@@ -1611,7 +1640,8 @@ bool UReditusBattleHUDPresenterComponent::RouteATBListTargetInput(FName ActionNa
     }
     if (!bConfirm) return true;
     if (!CanUseATBListEntry(Unit,DraftCommand,Row) || (bItem && LiveItemCount(Player,DraftActionID,1)<=0) ||
-        (!bItem && !IsBattleMoveUnlocked(Unit,DraftActionID,DraftCommand==EReditusHUDCommand::Overdrive)))
+        (bHack && (!Row.Class(TEXT("LegacySkill")) || Boolean(Unit,TEXT("Is Confused")) || Boolean(Unit,TEXT("IsBerserk??")))) ||
+        (!bItem && !bHack && !IsBattleMoveUnlocked(Unit,DraftActionID,DraftCommand==EReditusHUDCommand::Overdrive)))
     {
         ClearATBListTargeting();
         SetObjectValue(Unit,TEXT("currentTarget"),nullptr);
@@ -1894,13 +1924,13 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
 {
     AActor* Controller=GetOwner();
     if (!bTrackingEncounter || !IsValid(Controller) || !Boolean(Controller,TEXT("isBattleOver"))) return;
-    // Confirmed E_BattleResult: PlayerWon=0, EnemyWon=1, Fled=2.
+    // Confirmed E_BattleResult: PlayerWon=0, EnemyWon=1, Fled=2, recruitment=3.
     // Defeat has its own dialogue/continue flow and never enters this cleanup.
     const int32 Result=static_cast<int32>(Number(Controller,TEXT("battleResult"),-1.0));
     if (Result==1) return;
     AActor* Encounter=TrackedEncounter.Get();
     auto* CurrentEncounter=Cast<AActor>(ObjectValue(Controller,TEXT("currentBattle")));
-    if ((Result!=0 && Result!=2) || (IsValid(CurrentEncounter) && CurrentEncounter!=Encounter))
+    if ((Result!=0 && Result!=2 && Result!=3) || (IsValid(CurrentEncounter) && CurrentEncounter!=Encounter))
     {
         ResetTrackedEncounter();
         return;
@@ -1948,6 +1978,17 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
     AActor* ControlledPawn=Player->GetPawn();
     const auto Units=MoveTemp(TrackedEncounterUnits);
     ResetTrackedEncounter(); // Consume before callbacks; cleanup is idempotent.
+#if REDITUS_HUD_HAS_ATB
+    if (Result==3)
+        if (auto* ATB=RunningATB(Controller)) ATB->StopATB();
+#endif
+    if (!IsValid(Controller) || !IsValid(Player) || bTrackingEncounter ||
+        !Boolean(Controller,TEXT("isBattleOver")) || Number(Controller,TEXT("battleResult"),-1.0)!=Result ||
+        Number(Player,TEXT("gameState"),-1.0)!=0.0) return;
+    auto* AfterStopEncounter=Cast<AActor>(ObjectValue(Controller,TEXT("currentBattle")));
+    if (IsValid(AfterStopEncounter) && AfterStopEncounter!=Encounter) return;
+    if (Result==3)
+        UE_LOG(LogReditusBattleHUD, Log, TEXT("Hack negotiation v3 recruitment cleanup: exploration resumed; removing battle actors."));
     DestroyBattleHUD();
     if (IsValid(Encounter) && ObjectValue(Controller,TEXT("currentBattle"))==Encounter &&
         (Actors(Encounter,TEXT("enemyUnits")).Num()>0 || Actors(Encounter,TEXT("playerUnits")).Num()>0))
@@ -2425,6 +2466,16 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     // Keep the backing root available from HUD creation's first game-world refresh.
     if (bReadLegacyBattle && bRouteLegacyCommands && IsValid(Battle))
         EnsureLegacyMenuRoot(Cast<AActor>(ObjectValue(Controller,TEXT("currentAttackingUnit"))));
+#if REDITUS_HUD_HAS_ATB
+    if (RefreshHackScene(this, HUD, Player, Controller, Battle, PartyMemberSkillDefinitions))
+    {
+        ClearEnemyMenuSlowdown();
+        SynchronizeCommandSelectionEffects(nullptr);
+        HUD->SetCommandsEnabled(false);
+        HUD->SetTargetSelectionActive(false);
+        return;
+    }
+#endif
     if (!bExplicitParty)
     {
         PartyUnits=Actors(Battle,TEXT("playerUnits"));
@@ -2459,7 +2510,9 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
         ClearATBListTargeting();
 #endif
     const bool IsPartyActor=PartyUnits.Contains(CurrentActor);
+    bool bRecruiting=false;
 #if REDITUS_HUD_HAS_ATB
+    bRecruiting=bUsingATB && ReditusHackTargeting::IsRecruitmentActive(Player);
     if (bUsingATB)
     {
         if (IsPartyActor) AdoptLegacyAllyTargeting(CurrentActor);
@@ -2500,13 +2553,14 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
         CommandWindow=ReditusHUDInputPolicy::LegacyCommandSurface(CommandWindow,LegacySelection) &&
             IsPartyActor && !Boolean(OldActions,TEXT("isUIInputBlocked"));
     }
-    const bool bNativeReserveMenu=bUsingATB && HUD->IsNativeListOpen() && NativeMenuCommand==EReditusHUDCommand::ChangeParty;
-    if ((NativeMenuSource || bNativeReserveMenu) && IsValid(NativeMenuOwner) && CurrentActor==NativeMenuOwner) CommandWindow=true;
+    const bool bNativeOnlyMenu=bUsingATB && HUD->IsNativeListOpen() &&
+        (NativeMenuCommand==EReditusHUDCommand::ChangeParty || NativeMenuCommand==EReditusHUDCommand::Hack);
+    if ((NativeMenuSource || bNativeOnlyMenu) && IsValid(NativeMenuOwner) && CurrentActor==NativeMenuOwner) CommandWindow=true;
     if (IsValid(PendingMenuOwner) && CurrentActor==PendingMenuOwner && HUD->IsNativeListOpen()) CommandWindow=true;
     if (bRouteLegacyCommands && !OwnsLegacyCommand) CommandWindow=false;
     const bool bReservePickerOpen=IsValid(ObjectValue(Controller,TEXT("Unit To Destroy")));
-    if (bReservePickerOpen) CommandWindow=false;
-    const bool TargetWindow=!bReservePickerOpen && (bUsingATB || bRouteLegacyCommands || !bExplicitCommandWindow) && !NativeMenuSource && !PendingMenuOwner && !HUD->IsMenuOpen() &&
+    if (bReservePickerOpen || bRecruiting) CommandWindow=false;
+    const bool TargetWindow=!bReservePickerOpen && !bRecruiting && (bUsingATB || bRouteLegacyCommands || !bExplicitCommandWindow) && !NativeMenuSource && !PendingMenuOwner && !HUD->IsMenuOpen() &&
         ReditusHUDInputPolicy::LegacyTargetSurface(IsPartyActor && OwnsLegacyCommand,Number(CurrentActor,TEXT("currentHP"))>0.0,
             Boolean(CurrentActor,TEXT("isInputBlocked")),LegacySelection,BattleMode);
     if (TargetWindow) CommandWindow=false;
@@ -2551,7 +2605,8 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
         }
 #endif
     if (NativeMenuSource) RefreshNativeMenuEntries(false);
-    UpdateEnemyMenuSlowdown(Battle,CurrentActor);
+    if (bRecruiting) ClearEnemyMenuSlowdown();
+    else UpdateEnemyMenuSlowdown(Battle,CurrentActor);
     // Keep native list selection independent of mutable legacy action targets.
     AActor* Target=TargetWindow ? (bDraftActive ? DraftTarget.Get() : bExplicitTarget ? ExplicitEnemyTarget.Get() :
         Cast<AActor>(ObjectValue(CurrentActor,TEXT("currentTarget")))) : nullptr;
@@ -2693,6 +2748,33 @@ bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,ERed
         Function=TEXT("Overdrive"); break;
     case EReditusHUDCommand::Hack:
         if (NameValue(Unit,TEXT("CharacterID"))!=HackCharacterID) return false;
+#if REDITUS_HUD_HAS_ATB
+        if (IsValid(HUD) && RunningATB(GetOwner()))
+        {
+            TGuardValue<bool> Guard(bRouting,true);
+            if (!IsValid(SkillDescriptions))
+                SkillDescriptions=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Skills.DT_Skills"));
+            const FName HackID(TEXT("Hack"));
+            const FHUDTableRow Row(SkillDescriptions,HackID);
+            FText Message;
+            if (!Row.Class(TEXT("LegacySkill")))
+                Message=NSLOCTEXT("ReditusHUD","HackUnavailable","Hack is unavailable.");
+            else if (Number(Unit,TEXT("currentMP"))<Row.Int(TEXT("MPCost")))
+                Message=NSLOCTEXT("ReditusHUD","HackNeedsMP","Airloft needs more MP to use Hack.");
+            else if (!CanUseATBListEntry(Unit,Command,Row) || Boolean(Unit,TEXT("isInputBlocked")) ||
+                Boolean(Unit,TEXT("Is Confused")) || Boolean(Unit,TEXT("IsBerserk??")))
+                Message=NSLOCTEXT("ReditusHUD","HackCannotUse","Airloft cannot use Hack right now.");
+            else if (BeginATBListTargeting(Unit,HackID,Command)) return true;
+            else Message=NSLOCTEXT("ReditusHUD","HackNoTargets","No eligible robots in this battle.");
+
+            ClearNativeMenu();
+            NativeMenuOwner=Unit;
+            NativeMenuCommand=Command;
+            HUD->ShowListStatus(NSLOCTEXT("ReditusHUD","HackHeading","HACK"),Message);
+            RefreshBattleHUD();
+            return true;
+        }
+#endif
         Function=TEXT("HackPressed"); break;
     case EReditusHUDCommand::Run: Function=TEXT("Run"); break;
     default: return false;
@@ -2755,6 +2837,8 @@ bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,
     TGuardValue<bool> Guard(bRouting,true);
 #if REDITUS_HUD_HAS_ATB
     AActor* BattleController=GetOwner();
+    if (ReditusHackTargeting::IsRecruitmentActive(Player))
+        return RouteHackDialogueInput(BattleController, Player, ActionName);
     if (!ActionName.IsNone() && ActionName==HUD->InputActions.ChangeParty && RunningATB(BattleController))
     {
         AActor* Unit=CommandOwner(BattleController);
@@ -2804,6 +2888,12 @@ bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,
 #endif
         if (IsValid(Unit) && Unit==Current)
         {
+#if REDITUS_HUD_HAS_ATB
+            // Legacy up/down call actionsUI outside the target-selection branch.
+            if (RunningATB(GetOwner()) && (ActionName==TEXT("MenuUp") || ActionName==TEXT("MenuDown")) &&
+                Number(Unit,TEXT("SelectType"),-1.0)!=1.0 && !IsValid(ObjectValue(Unit,TEXT("actionsUI"))))
+                return true;
+#endif
             if (ActionName==HUD->InputActions.ChangeParty) CallNoArgumentEvent(Unit,TEXT("Reset Input"));
             Routed=ExecuteInputAction(Unit,ActionName,Key);
             if (Routed) InputOwner=Unit;
@@ -2868,6 +2958,7 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
     AActor* Controller=GetOwner();
     const auto* ATB=RunningATB(Controller);
     if (!ATB || !IsValid(HUD) || !IsValid(Player) || bRouting || HUD->bInputSuspended ||
+        ReditusHackTargeting::IsRecruitmentActive(Player) ||
         UGameplayStatics::IsGamePaused(this) || Boolean(Controller,TEXT("isBattleOver"))) return;
     const auto Eligible=[this,ATB](AActor* Unit)
     {
@@ -2882,9 +2973,10 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
         return;
     }
     AActor* Next=ReservePickerOwner ? ReservePickerOwner : (Eligible(RawOwner) ? RawOwner : nullptr);
-    const bool bReserveMenuState=NativeMenuOwner && NativeMenuCommand==EReditusHUDCommand::ChangeParty;
-    const bool bNativeReserveOpen=bReserveMenuState && HUD->IsNativeListOpen();
-    if (bNativeReserveOpen && Eligible(NativeMenuOwner)) Next=NativeMenuOwner;
+    const bool bNativeOnlyMenuState=NativeMenuOwner &&
+        (NativeMenuCommand==EReditusHUDCommand::ChangeParty || NativeMenuCommand==EReditusHUDCommand::Hack);
+    const bool bNativeOnlyMenuOpen=bNativeOnlyMenuState && HUD->IsNativeListOpen();
+    if (bNativeOnlyMenuOpen && Eligible(NativeMenuOwner)) Next=NativeMenuOwner;
     // A late legacy cleanup may clear ownership while a valid list/draft is
     // open. Preserve its eligible owner before considering another ready ally.
     if (!Next && bDraftActive && Eligible(DraftOwner.Get()) &&
@@ -2897,8 +2989,8 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
 
     const bool LostMenu=(NativeMenuSource && NativeMenuOwner!=Next) ||
         (NativeMenuOwner && NativeMenuOwner!=Next) || (PendingMenuOwner && PendingMenuOwner!=Next) ||
-        (bReserveMenuState && !bNativeReserveOpen) ||
-        (HUD->IsNativeListOpen() && !NativeMenuSource && !PendingMenuOwner && !bNativeReserveOpen);
+        (bNativeOnlyMenuState && !bNativeOnlyMenuOpen) ||
+        (HUD->IsNativeListOpen() && !NativeMenuSource && !PendingMenuOwner && !bNativeOnlyMenuOpen);
     const bool LostDraft=bDraftActive && (DraftOwner.Get()!=Next || !Next ||
         ATB->GetUnitState(Next).CycleToken!=DraftCycle);
     if (LostMenu || LostDraft || (!Next && HUD->IsMenuOpen()))
