@@ -855,6 +855,7 @@ namespace ReditusBlueprintRepair
 }
 
 #include "ReditusNegotiationRepair.inl"
+#include "ReditusConfusionRepair.inl"
 
 class FReditusBlueprintRepairEditorModule : public IModuleInterface
 {

@@ -5,6 +5,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleSystemComponent.h"
@@ -83,6 +84,67 @@ namespace
     {
         const FBoolProperty* Value=IsValid(Object) ? FindFProperty<FBoolProperty>(Object->GetClass(),PropertyName) : nullptr;
         return Value && Value->GetPropertyValue_InContainer(Object);
+    }
+
+    const FName ConfusionActionMode(TEXT("Confusion"));
+
+    bool IsConfusedPlayer(const AActor* Unit)
+    {
+        return IsLegacyPlayer(Unit) && ReadBool(Unit,TEXT("Is Confused"));
+    }
+
+    FName ChooseLegacyConfusionSkill(AActor* Unit)
+    {
+        // Keep the authored Blueprint's skill selection, including its attack fallback.
+        UFunction* Function=Unit->FindFunction(TEXT("GetRandomSkill"));
+        const auto* Result=Function ? FindFProperty<FNameProperty>(Function,TEXT("Skill")) : nullptr;
+        if (!Result || Function->NumParms!=1 || !Result->HasAnyPropertyFlags(CPF_OutParm)) return NAME_None;
+        FStructOnScope Params(Function);
+        Unit->ProcessEvent(Function,Params.GetStructMemory());
+        return Result->GetPropertyValue_InContainer(Params.GetStructMemory());
+    }
+
+    bool ResolveAffordableConfusionSkill(AActor* Unit,FName ID,TSubclassOf<AActor>& SkillClass)
+    {
+        if (ID.IsNone()) return false;
+        UClass* Library=LoadClass<UObject>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGFunctionLibrary.BP_JRPGFunctionLibrary_C"));
+        UObject* Defaults=Library ? Library->GetDefaultObject() : nullptr;
+        UFunction* Function=Defaults ? Defaults->FindFunction(TEXT("GetSkillDefinition")) : nullptr;
+        const auto* Input=Function ? FindFProperty<FNameProperty>(Function,TEXT("Skill ID")) : nullptr;
+        const auto* Context=Function ? FindFProperty<FObjectPropertyBase>(Function,TEXT("__WorldContext")) : nullptr;
+        const auto* Found=Function ? FindFProperty<FBoolProperty>(Function,TEXT("Found")) : nullptr;
+        const auto* Row=Function ? FindFProperty<FStructProperty>(Function,TEXT("EquipmentDefinitions")) : nullptr;
+        if (!Input || !Context || !Found || !Row || Function->NumParms!=4) return false;
+        FStructOnScope Params(Function);
+        void* Memory=Params.GetStructMemory();
+        Input->SetPropertyValue_InContainer(Memory,ID);
+        Context->SetObjectPropertyValue_InContainer(Memory,Unit);
+        Defaults->ProcessEvent(Function,Memory);
+        if (!Found->GetPropertyValue_InContainer(Memory)) return false;
+
+        const void* Data=Row->ContainerPtrToValuePtr<void>(Memory);
+        const FIntProperty* Cost=nullptr;
+        const FClassProperty* Legacy=nullptr;
+        for (TFieldIterator<FProperty> It(Row->Struct); It; ++It)
+        {
+            const FString Name=It->GetName();
+            if (Name==TEXT("MPCost") || Name.StartsWith(TEXT("MPCost_"))) Cost=CastField<FIntProperty>(*It);
+            if (Name==TEXT("LegacySkill") || Name.StartsWith(TEXT("LegacySkill_"))) Legacy=CastField<FClassProperty>(*It);
+        }
+        UClass* Type=Legacy ? Cast<UClass>(Legacy->GetObjectPropertyValue_InContainer(Data)) : nullptr;
+        if (!Cost || !Type || !Type->IsChildOf(AActor::StaticClass()) ||
+            FMath::Max(0,Cost->GetPropertyValue_InContainer(Data))>ReadNumber(Unit,TEXT("currentMP"),0.0)) return false;
+        // Confusion must not launch an interactive negotiation in place of an attack.
+        for (const UClass* Parent=Type; Parent; Parent=Parent->GetSuperClass())
+            if (Parent->GetFName()==TEXT("Bp_Hack_C")) return false;
+        SkillClass=Type;
+        return true;
+    }
+
+    UObject* ReadObject(UObject* Object,FName Name)
+    {
+        const auto* Field=IsValid(Object) ? FindFProperty<FObjectPropertyBase>(Object->GetClass(),Name) : nullptr;
+        return Field ? Field->GetObjectPropertyValue_InContainer(Object) : nullptr;
     }
 
     bool TryResolveProfiledEnemyAmp(const FReditusATBAction& Action, int32& Amount)
@@ -575,7 +637,7 @@ void UReditusATBComponent::NotifyReady(AActor* Unit,int32 CycleToken)
     {
         if (!bRunning || !UnitAlive(Unit)) return false;
         const FReditusATBUnitView State=GetUnitState(Unit);
-        return CanIssueCommands(Unit) && State.CycleToken==CycleToken;
+        return CanSubmitReadyAction(Unit) && State.CycleToken==CycleToken;
     };
     if (!IsStillReady()) return;
     if (Tuning.AmpTiming==EReditusATBAmpTiming::OnReady)
@@ -589,7 +651,8 @@ void UReditusATBComponent::NotifyReady(AActor* Unit,int32 CycleToken)
             if (!IsStillReady()) return;
         }
     }
-    OnUnitReady.Broadcast(Unit,CycleToken);
+    if (IsConfusedPlayer(Unit)) QueueConfusedAction(Unit);
+    else OnUnitReady.Broadcast(Unit,CycleToken);
 }
 bool UReditusATBComponent::PushGaugeBack(AActor* Unit,float Fraction)
 {
@@ -628,10 +691,94 @@ bool UReditusATBComponent::IsUnitStaggered(AActor* Unit) const
 }
 bool UReditusATBComponent::CanIssueCommands(AActor* Unit) const
 {
+    return !IsConfusedPlayer(Unit) && CanSubmitReadyAction(Unit);
+}
+bool UReditusATBComponent::CanSubmitReadyAction(AActor* Unit) const
+{
     if (!bRunning || !UnitAlive(Unit) || IsIncapacitated(Unit) || IsUnitStaggered(Unit)) return false;
     const int32* Identity=UnitIDs.Find(Unit);
     const ReditusATBCore::Unit* State=Identity ? Scheduler->Find(*Identity) : nullptr;
     return State && !State->CommandBlocked && State->State==ReditusATBCore::Phase::Ready;
+}
+
+AActor* UReditusATBComponent::ChooseConfusedTarget(AActor* Unit) const
+{
+    UFunction* Function=Unit->FindFunction(TEXT("GetTargetUnit"));
+    const auto* Confused=Function ? FindFProperty<FBoolProperty>(Function,TEXT("IsConfused")) : nullptr;
+    const auto* Result=Function ? FindFProperty<FObjectPropertyBase>(Function,TEXT("targetUnit")) : nullptr;
+    if (!Confused || !Result || Function->NumParms!=8 || !Result->HasAnyPropertyFlags(CPF_OutParm)) return nullptr;
+    // The existing Blueprint chooses either side. Retry if it chose a unit
+    // that died/left while the automatic command was waiting for the lane.
+    for (int32 Attempt=0; Attempt<FMath::Max(1,UnitIDs.Num()*2); ++Attempt)
+    {
+        FStructOnScope Params(Function);
+        Confused->SetPropertyValue_InContainer(Params.GetStructMemory(),true);
+        Unit->ProcessEvent(Function,Params.GetStructMemory());
+        AActor* Target=Cast<AActor>(Result->GetObjectPropertyValue_InContainer(Params.GetStructMemory()));
+        if (UnitIDs.Contains(Target) && UnitAlive(Target) && !ReadBool(Target,TEXT("IsDead?"))) return Target;
+    }
+    return nullptr;
+}
+
+void UReditusATBComponent::QueueConfusedAction(AActor* Unit)
+{
+    if (!IsConfusedPlayer(Unit) || !CanSubmitReadyAction(Unit)) return;
+    ClearStaggeredCommand(Unit,false);
+    FReditusATBAction Action;
+    Action.Unit=Unit;
+    Action.TargetMode=ConfusionActionMode;
+    if (AActor* Target=ChooseConfusedTarget(Unit)) Action.Targets.Add(Target);
+    else
+    {
+        // No valid combatant: finish this opportunity instead of leaving a
+        // confused unit stuck READY or repeatedly asking for player input.
+        if (const int32* ID=UnitIDs.Find(Unit)) Scheduler->ForfeitCommand(*ID);
+        return;
+    }
+    const FName SkillID=ChooseLegacyConfusionSkill(Unit);
+    if (ResolveAffordableConfusionSkill(Unit,SkillID,Action.LegacyClass))
+    {
+        Action.Kind=EReditusATBActionKind::Skill;
+        Action.ActionID=SkillID;
+    }
+    int32 Token=INDEX_NONE;
+    SubmitReadyAction(Action,Token,-1.f);
+}
+
+void UReditusATBComponent::SynchronizeLegacyConfusion()
+{
+    TArray<AActor*> Units;
+    UnitIDs.GenerateKeyArray(Units);
+    const uint64 Epoch=ClockEpoch;
+    for (AActor* Unit:Units)
+    {
+        if (!IsLegacyPlayer(Unit) || !UnitAlive(Unit) || !UnitIDs.Contains(Unit)) continue;
+        const bool bConfused=IsConfusedPlayer(Unit);
+        const bool bOwned=ReadObject(GetOwner(),TEXT("ATBCommandUnit"))==Unit ||
+            ReadObject(GetOwner(),TEXT("CurrentCommandUnit"))==Unit;
+        FReditusATBAction Pending;
+        const bool bPending=GetPendingAction(Unit,Pending);
+        if (bConfused && (!ReadBool(Unit,TEXT("isInputBlocked")) || bOwned))
+        {
+            if (!bPending || !Pending.bExecutionDispatched) ClearStaggeredCommand(Unit,false);
+            else if (auto* Blocked=FindFProperty<FBoolProperty>(Unit->GetClass(),TEXT("isInputBlocked")))
+                Blocked->SetPropertyValue_InContainer(Unit,true);
+            if (auto* Player=Cast<APlayerController>(ReditusHackTargeting::PlayerController(GetOwner()))) Unit->DisableInput(Player);
+            if (bOwned) OnUnitReadinessLost.Broadcast(Unit,GetUnitState(Unit).CycleToken);
+            if (!bRunning || ClockEpoch!=Epoch) return;
+        }
+        // Replace an unexecuted manual intent on acquisition; return a queued
+        // automatic intent to manual control if Confusion was cured instead.
+        if (bPending && !Pending.bExecutionDispatched &&
+            bConfused!=(Pending.TargetMode==ConfusionActionMode))
+        {
+            if (GetUnitState(Unit).Phase==EReditusATBPhase::Executing) RejectAction(Pending.ActionToken);
+            else CancelPendingAction(Unit);
+        }
+        if (!bRunning || ClockEpoch!=Epoch) return;
+        if (bConfused && CanSubmitReadyAction(Unit)) QueueConfusedAction(Unit);
+        if (!bRunning || ClockEpoch!=Epoch) return;
+    }
 }
 void UReditusATBComponent::SynchronizeLegacyStagger()
 {
@@ -805,6 +952,26 @@ void UReditusATBComponent::FinishSynchronousCycleStart(AActor* Unit,int32 CycleT
 }
 bool UReditusATBComponent::RevalidateActionTargets(FReditusATBAction& Action) const
 {
+    if (Action.TargetMode==ConfusionActionMode)
+    {
+        if (Action.Targets.Num()!=1 || !UnitIDs.Contains(Action.Targets[0]) ||
+            !UnitAlive(Action.Targets[0]) || ReadBool(Action.Targets[0],TEXT("IsDead?")))
+        {
+            AActor* Target=ChooseConfusedTarget(Action.Unit);
+            if (!Target) return false;
+            Action.Targets={Target};
+        }
+        // MP can change after queuing. Fall back to an ordinary attack before
+        // Blueprint execution spends anything; never overdraw the unit's MP.
+        if (Action.Kind==EReditusATBActionKind::Skill &&
+            !ResolveAffordableConfusionSkill(Action.Unit,Action.ActionID,Action.LegacyClass))
+        {
+            Action.Kind=EReditusATBActionKind::Attack;
+            Action.ActionID=NAME_None;
+            Action.LegacyClass=nullptr;
+        }
+        return true;
+    }
     static const FName LivingAlly(TEXT("SingleLivingAlly"));
     static const FName AllLivingAllies(TEXT("AllLivingAllies"));
     if (Action.TargetMode!=LivingAlly && Action.TargetMode!=AllLivingAllies) return true;
@@ -878,8 +1045,14 @@ float UReditusATBComponent::GetPreparationTime(const FReditusATBAction& Action) 
 bool UReditusATBComponent::SubmitAction(const FReditusATBAction& Action,int32& ActionToken,float PreparationOverride)
 {
     ActionToken=INDEX_NONE;
+    if (!CanIssueCommands(Action.Unit)) return false;
+    return SubmitReadyAction(Action,ActionToken,PreparationOverride);
+}
+bool UReditusATBComponent::SubmitReadyAction(const FReditusATBAction& Action,int32& ActionToken,float PreparationOverride)
+{
+    ActionToken=INDEX_NONE;
     const int32* Identity=UnitIDs.Find(Action.Unit);
-    if (!Identity || !CanIssueCommands(Action.Unit) || !FMath::IsFinite(PreparationOverride)) return false;
+    if (!Identity || !CanSubmitReadyAction(Action.Unit) || !FMath::IsFinite(PreparationOverride)) return false;
     int32 CommittedAmp = FMath::Max(0, Action.AmpCommitted);
     const bool bProfiledEnemy = TryResolveProfiledEnemyAmp(Action, CommittedAmp);
     const float Preparation=PreparationOverride>=0.f ? PreparationOverride : GetPreparationTime(Action);
@@ -1031,6 +1204,9 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
     if (AdvanceEnemyAmpBuildup(*Saved, Elapsed)) return;
 
     Saved->Targets = MoveTemp(Copy.Targets);
+    Saved->Kind = Copy.Kind;
+    Saved->ActionID = Copy.ActionID;
+    Saved->LegacyClass = Copy.LegacyClass;
     SpendProfiledEnemyAmp(*Saved);
     Saved->bExecutionDispatched = true;
     Copy = *Saved;
@@ -1071,6 +1247,8 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
         if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
     }
     SynchronizeLegacyStagger();
+    if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+    SynchronizeLegacyConfusion();
     if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
     const double Elapsed=ReditusATBCore::NonNegative(DeltaTime)*ReditusATBCore::NonNegative(Tuning.ClockMultiplier);
     if (!std::isfinite(Elapsed) || Elapsed<=0.0) return;

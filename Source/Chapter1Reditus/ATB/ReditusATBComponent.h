@@ -225,6 +225,7 @@ public:
     static int32 ScaleEnemyAmpDamage(AActor* BattleController, AActor* Attacker, int32 Damage);
 
 private:
+    friend class FReditusATBConfusionTest;
     TUniquePtr<ReditusATBCore::Scheduler> Scheduler;
     UPROPERTY(Transient) TMap<AActor*,int32> UnitIDs;
     UPROPERTY(Transient) TMap<AActor*,float> SpeedOverrides;
@@ -244,6 +245,11 @@ private:
     void RequestAmp(AActor* Unit);
     void UpdateTimingRates(AActor* Unit,int32 UnitID);
     void NotifyReady(AActor* Unit,int32 CycleToken);
+    bool CanSubmitReadyAction(AActor* Unit) const;
+    bool SubmitReadyAction(const FReditusATBAction& Action,int32& ActionToken,float PreparationOverride);
+    void SynchronizeLegacyConfusion();
+    void QueueConfusedAction(AActor* Unit);
+    AActor* ChooseConfusedTarget(AActor* Unit) const;
     void NotifyCycleStartCompleted(AActor* Unit,int32 CycleToken,bool bFirst,bool bCanAct);
     void SynchronizeLegacyStagger();
     void AdvanceFrozenStaggerRecovery();
