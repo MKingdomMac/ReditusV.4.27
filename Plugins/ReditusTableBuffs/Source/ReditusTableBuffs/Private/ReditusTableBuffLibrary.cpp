@@ -1155,7 +1155,6 @@ bool UReditusTableBuffLibrary::ApplySkillBuffRows(AActor* Skill, UDataTable* Ski
     for (const auto& Handle : Handles)
     {
         if (!Handle.DataTable && Handle.RowName.IsNone()) continue;
-        bConfigured = true;
         if (Seen.ContainsByPredicate([&](const FDataTableRowHandle& Other)
             { return Other.DataTable == Handle.DataTable && Other.RowName == Handle.RowName; })) continue;
         Seen.Add(Handle);
@@ -1166,6 +1165,10 @@ bool UReditusTableBuffLibrary::ApplySkillBuffRows(AActor* Skill, UDataTable* Ski
                 *ID.ToString(), *Handle.RowName.ToString());
             continue;
         }
+        // Only a valid table override replaces the skill's authored Blueprint
+        // Buffs. A half-selected handle (e.g. Hack's table with no row) must
+        // leave ApplyBuffs free to use its existing BP_Confusion fallback.
+        bConfigured = true;
         ApplyToRecipients(Caster, {EligibleTarget}, const_cast<UDataTable*>(Handle.DataTable), Handle.RowName, false);
     }
     return bConfigured;

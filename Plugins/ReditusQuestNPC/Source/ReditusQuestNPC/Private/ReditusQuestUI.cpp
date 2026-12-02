@@ -28,8 +28,6 @@ namespace
     { if (auto* P = FindFProperty<FIntProperty>(Object->GetClass(), FName(Name))) P->SetPropertyValue_InContainer(Object, Value); }
     int32 Int(UObject* Object, const TCHAR* Name)
     { auto* P = FindFProperty<FIntProperty>(Object->GetClass(), FName(Name)); return P ? P->GetPropertyValue_InContainer(Object) : 0; }
-    void Flag(UObject* Object, const TCHAR* Name, bool Value)
-    { if (auto* P = FindFProperty<FBoolProperty>(Object->GetClass(), FName(Name))) P->SetPropertyValue_InContainer(Object, Value); }
     void Highlight(UUserWidget* Row, bool Selected)
     {
         const auto Visibility = Selected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden;
@@ -187,8 +185,9 @@ void UReditusQuestJournalBinding::Refresh()
     List->ClearChildren(); RowWidgets.Reset(); Entries.Reset(); Clicks.Reset();
     FScriptArrayHelper WidgetArray(Array, Array->ContainerPtrToValuePtr<void>(View));
     WidgetArray.EmptyValues();
-    Flag(View, TEXT("MainQuestsVisible"), Page == EReditusQuestJournalPage::MainQuests);
-    Flag(View, TEXT("CompletedQuestsVisible"), Page == EReditusQuestJournalPage::CompletedQuests);
+    // BP_QuestDetails uses these legacy flags to choose the NEXT category.
+    // Its navigation graph owns them; refreshing the current page must not
+    // overwrite that state and trap navigation in Finished <-> Side Quests.
     const TCHAR* Heading = Page == EReditusQuestJournalPage::MainQuests ? TEXT("Main Quests")
         : Page == EReditusQuestJournalPage::SideQuests ? TEXT("Side Quests")
         : Page == EReditusQuestJournalPage::FailedQuests ? TEXT("Failed Quests") : TEXT("Finished Quests");

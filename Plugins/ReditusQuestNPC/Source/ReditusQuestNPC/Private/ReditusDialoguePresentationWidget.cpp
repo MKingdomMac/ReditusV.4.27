@@ -225,8 +225,11 @@ namespace ReditusDialogueUI
         FButtonStyle Style;
         // Fade the brushes independently so choice text stays fully readable.
         Style.SetNormal(FSlateColorBrush(Selected ? FLinearColor(.055f, .30f, .39f, .38f) : FLinearColor(.025f, .065f, .10f, .06f)));
-        Style.SetHovered(FSlateColorBrush(FLinearColor(.07f, .35f, .44f, .46f)));
-        Style.SetPressed(FSlateColorBrush(FLinearColor(.09f, .40f, .48f, .54f)));
+        // Hover already selects through the original Blueprint. Keep Slate's
+        // independent hover state from lighting a second row after keyboard
+        // navigation changes the selected reply under a stationary cursor.
+        Style.SetHovered(Style.Normal);
+        Style.SetPressed(Style.Normal);
         Style.SetDisabled(Style.Normal);
         Style.SetNormalPadding(FMargin(20, 14)); Style.SetPressedPadding(FMargin(21, 15, 19, 13));
         Button->SetStyle(Style);
@@ -536,6 +539,7 @@ void UReditusDialoguePresentationWidget::BuildLayout()
 
     auto* ChoiceColumn = WidgetTree->ConstructWidget<UVerticalBox>();
     auto* ChoiceScroll = WidgetTree->ConstructWidget<UScrollBox>();
+    ChoiceScroll->SetAllowOverscroll(false);
     ChoiceRows = WidgetTree->ConstructWidget<UVerticalBox>(); ChoiceScroll->AddChild(ChoiceRows);
     ChoiceColumn->AddChildToVerticalBox(ChoiceScroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     ChoiceFrame = GlassFrame(WidgetTree, ChoiceColumn, FMargin(18, 14), FLinearColor(.018f, .035f, .062f, .22f));
@@ -659,6 +663,29 @@ void UReditusDialoguePresentationWidget::ApplyTextStyle()
 void UReditusDialoguePresentationWidget::RefreshSpeakerName()
 {
     if (!Source.IsValid() || !Speaker) return;
+    // Hack uses shared dialogue assets. Their authored nickname must not
+    // replace the selected enemy's Display Name (copied to title at spawn).
+    UObject* Controller = Source->GetOwningPlayer();
+    if (!Controller) Controller = ReditusQuestNPCReflection::ReadObject(Source.Get(), TEXT("JrpgController"));
+    UObject* Battle = ReditusQuestNPCReflection::ReadObject(Controller, TEXT("battleController"));
+    UObject* Skill = ReditusQuestNPCReflection::ReadObject(Battle, TEXT("currentSkill"));
+    bool bHack = false;
+    for (const UClass* Type = IsValid(Skill) ? Skill->GetClass() : nullptr; Type; Type = Type->GetSuperClass())
+        if (Type->GetFName() == TEXT("Bp_Hack_C")) { bHack = true; break; }
+    const FDialogueNode* Current = ReditusDialogueUI::Node(Source.Get(), TEXT("CurrentNode"));
+    if (bHack && ReditusQuestNPCReflection::ReadObject(Skill, TEXT("DialogueWidget")) == Source.Get()
+        && Current && !Current->isPlayer && Current->NodeType == EDialogueNodeType::DNT_None)
+    {
+        UObject* Robot = ReditusQuestNPCReflection::ReadObject(Battle, TEXT("currentTargetUnit"));
+        const auto* Title = IsValid(Robot) ? FindFProperty<FTextProperty>(Robot->GetClass(), TEXT("title")) : nullptr;
+        const FText Name = Title ? Title->GetPropertyValue_InContainer(Robot) : FText::GetEmpty();
+        if (!Name.IsEmpty())
+        {
+            if (!Speaker->GetText().EqualTo(Name)) Speaker->SetText(Name);
+            Speaker->SetVisibility(ESlateVisibility::HitTestInvisible);
+            return;
+        }
+    }
     const AActor* NPCActor = Source->NPCActor;
     const auto* NPC = IsValid(NPCActor) ? NPCActor->FindComponentByClass<UReditusQuestNPCComponent>() : nullptr;
     FText Name;
@@ -678,7 +705,23 @@ void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, f
     if (PortraitContainer) PortraitContainer->SetVisibility(ReditusDialogueUI::Shown(Portrait) ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     if (DialogueTextContainer)
         if (auto* TextCanvasSlot = Cast<UCanvasPanelSlot>(DialogueTextContainer->Slot))
-            TextCanvasSlot->SetOffsets(FMargin(ReditusDialogueUI::Shown(Portrait) ? OriginalPortraitBounds.X + 26.f : 0.f, 12.f, 12.f, 10.f));
+        {
+            float LeftInset = ReditusDialogueUI::Shown(Portrait) ? OriginalPortraitBounds.X + 26.f : 0.f;
+            // Hack supplies a separate robot portrait on the source canvas.
+            // Its original CharacterPortrait can be hidden (Node Type None),
+            // so reserve the injected portrait's column independently of it.
+            UWidget* HackPortrait = Source.IsValid() ? Source->GetWidgetFromName(TEXT("ReditusHackPortrait")) : nullptr;
+            if (ReditusDialogueUI::Shown(HackPortrait))
+                if (auto* HackPortraitSlot = Cast<UCanvasPanelSlot>(HackPortrait->Slot))
+                {
+                    const float Width = Geometry.GetLocalSize().X;
+                    const float PortraitRight = Width * HackPortraitSlot->GetAnchors().Maximum.X - HackPortraitSlot->GetOffsets().Right;
+                    const float TextLeft = Width * TextCanvasSlot->GetAnchors().Minimum.X;
+                    LeftInset = FMath::Max(LeftInset, PortraitRight - TextLeft + 26.f);
+                }
+            const FMargin Insets(LeftInset, 12.f, 12.f, 10.f);
+            if (TextCanvasSlot->GetOffsets() != Insets) TextCanvasSlot->SetOffsets(Insets);
+        }
     if (SpeakerFrame) SpeakerFrame->SetVisibility(ReditusDialogueUI::Shown(Speaker) && !Speaker->GetText().IsEmpty() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     // Parent Blueprint Construct has now populated the source dialogue. Sync
     // portrait, name, replies and cinematic controls before the first reveal.
@@ -886,12 +929,15 @@ void UReditusDialoguePresentationWidget::ChooseReply(int32 Index, UUserWidget* E
 void UReditusDialoguePresentationWidget::RefreshChoices()
 {
     if (!Replies || !ChoiceRows || !ChoiceFrame) return;
+    auto* ChoiceScroll = Cast<UScrollBox>(ChoiceRows->GetParent());
     const int32 Count = Replies->GetChildrenCount();
     bool Changed = Count != ChoiceProxies.Num();
     if (!Changed) for (int32 I = 0; I < Count; ++I)
         if (ChoiceProxies[I]->OriginalReply.Get() != Replies->GetChildAt(I)) { Changed = true; break; }
     if (Changed)
     {
+        // Cancel a deferred request before destroying the old reply widgets.
+        if (ChoiceScroll) ChoiceScroll->ScrollWidgetIntoView(nullptr);
         ChoiceRows->ClearChildren(); ChoiceProxies.Reset();
         for (int32 I = 0; I < Count; ++I)
         {
@@ -910,23 +956,55 @@ void UReditusDialoguePresentationWidget::RefreshChoices()
     }
     int32 Selected = 0;
     if (Source.IsValid()) if (auto* P = FindFProperty<FIntProperty>(Source->GetClass(), TEXT("currentlySelectedReply"))) Selected = P->GetPropertyValue_InContainer(Source.Get());
+    bool LayoutChanged = Changed;
+    UButton* SelectedButton = nullptr;
     for (auto* Proxy : ChoiceProxies)
     {
         auto* Original = Proxy->OriginalReply.Get();
         UWidget* ReplyText = Original ? Cast<UWidget>(ReditusQuestNPCReflection::ReadObject(Original, TEXT("ReplyTextBlock"))) : nullptr;
         const FString Prefix = Proxy->Index == Selected ? TEXT("\u25c6   ") : TEXT("\u00b7    ");
         const FString Text = Prefix + ReditusDialogueUI::Plain(ReditusDialogueUI::TextOf(ReplyText).ToString());
-        if (Proxy->Text->GetText().ToString() != Text) Proxy->Text->SetText(FText::FromString(Text));
-        ReditusDialogueUI::ChoiceButtonStyle(Proxy->Button, Proxy->Index == Selected);
-        Proxy->Text->SetColorAndOpacity(FSlateColor(Proxy->Index == Selected ? FLinearColor(1.f, .91f, .62f, 1.f) : ReditusDialogueUI::Cream));
-        Proxy->Text->SetFont(FCoreStyle::GetDefaultFontStyle(Proxy->Index == Selected ? TEXT("Bold") : TEXT("Regular"), 21));
+        if (Proxy->Text->GetText().ToString() != Text)
+        {
+            Proxy->Text->SetText(FText::FromString(Text));
+            ReditusDialogueUI::ChoiceButtonStyle(Proxy->Button, Proxy->Index == Selected);
+            Proxy->Text->SetColorAndOpacity(FSlateColor(Proxy->Index == Selected ? FLinearColor(1.f, .91f, .62f, 1.f) : ReditusDialogueUI::Cream));
+            Proxy->Text->SetFont(FCoreStyle::GetDefaultFontStyle(Proxy->Index == Selected ? TEXT("Bold") : TEXT("Regular"), 21));
+            LayoutChanged = true;
+        }
+        if (Proxy->Index == Selected) SelectedButton = Proxy->Button;
         // Keep labels readable while the source waits for focus/input. The
         // Clicked/Hovered handlers still enforce InputAllowed before any action.
         Proxy->Button->SetIsEnabled(!Playback.Log);
     }
     ChoiceFrame->SetVisibility(Count > 0 ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    if (Count == 0) return;
+
+    // Auto-wrap uses the allotted width from Slate's layout. Measure the actual
+    // rows again after text/font changes, and on later ticks as wrapping settles.
+    // Never run ReplaceVarStrings/Get_demand here: authored getters can pay items.
+    ChoiceRows->ForceLayoutPrepass();
+    for (auto* Proxy : ChoiceProxies)
+        LayoutChanged |= !FMath::IsNearlyEqual(Proxy->Button->GetDesiredSize().Y,
+            Proxy->Button->GetCachedGeometry().GetLocalSize().Y, .5f);
+    const float ViewHeight = GetCachedGeometry().GetLocalSize().Y;
+    // The frame is centred at .48; .44 leaves its bottom above the .72 speaker box.
+    const float MaxHeight = FMath::Max(1.f, ViewHeight * .44f);
+    const float Height = FMath::Clamp(ChoiceRows->GetDesiredSize().Y + 28.f,
+        FMath::Min(108.f, MaxHeight), MaxHeight);
     if (auto* ChoiceCanvasSlot = Cast<UCanvasPanelSlot>(ChoiceFrame->Slot))
-        ChoiceCanvasSlot->SetOffsets(FMargin(0, 0, 0, FMath::Clamp(36.f + Count * 72.f, 108.f, 330.f)));
+    {
+        if (!FMath::IsNearlyEqual(ChoiceCanvasSlot->GetOffsets().Bottom, Height, .5f))
+        {
+            ChoiceCanvasSlot->SetOffsets(FMargin(0, 0, 0, Height));
+            LayoutChanged = true;
+        }
+    }
+    // Source Blueprint navigation changes the same selected index as mouse hover.
+    // Defer scrolling until Slate has arranged the new rows at their wrapped size.
+    // Do not continually reset manual wheel scrolling when nothing has changed.
+    if (LayoutChanged && SelectedButton && ChoiceScroll)
+        ChoiceScroll->ScrollWidgetIntoView(SelectedButton, false, EDescendantScrollDestination::IntoView, 3.f);
 }
 
 void UReditusDialoguePresentationWidget::RefreshControls()

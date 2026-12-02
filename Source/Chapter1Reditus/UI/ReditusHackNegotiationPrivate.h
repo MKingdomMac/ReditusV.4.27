@@ -129,7 +129,12 @@ namespace
             Brush.ImageSize = Sprite->GetSlateAtlasData().GetSourceDimensions();
             Image->SetBrush(Brush);
         }
-        auto* Scale = Dialogue->WidgetTree->ConstructWidget<UScaleBox>();
+        // The dialogue presenter uses this named column when reserving text
+        // space. Reuse it if the same dialogue widget is shown again.
+        auto* Scale = FindObject<UScaleBox>(Dialogue->WidgetTree, TEXT("ReditusHackPortrait"));
+        if (!Scale)
+            Scale = Dialogue->WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass(), TEXT("ReditusHackPortrait"));
+        Scale->RemoveFromParent();
         Scale->SetStretch(EStretch::ScaleToFit);
         Scale->SetVisibility(ESlateVisibility::HitTestInvisible);
         Scale->SetContent(Image);

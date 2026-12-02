@@ -7,6 +7,9 @@
 #include "EdGraphSchema_K2.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
+#include "Engine/DataTable.h"
+#include "FileHelpers.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "K2Node_BreakStruct.h"
 #include "K2Node_CallFunction.h"
@@ -14,11 +17,15 @@
 #include "K2Node_Knot.h"
 #include "K2Node_MacroInstance.h"
 #include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Kismet/KismetTextLibrary.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "KismetCompiler.h"
 #include "Modules/ModuleManager.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "ScopedTransaction.h"
 #include "UObject/UnrealType.h"
 #include "WidgetBlueprint.h"
@@ -846,6 +853,8 @@ namespace ReditusBlueprintRepair
         UE_LOG(LogReditusBlueprintRepair, Display, TEXT("Characters and victory Blueprints repaired and compiled. Save All to keep the graph changes."));
     }
 }
+
+#include "ReditusNegotiationRepair.inl"
 
 class FReditusBlueprintRepairEditorModule : public IModuleInterface
 {
