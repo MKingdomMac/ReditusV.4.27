@@ -195,6 +195,15 @@ public:
     UFUNCTION(BlueprintCallable,Category="Reditus|ATB") bool StartATB();
     UFUNCTION(BlueprintCallable,Category="Reditus|ATB") void StopATB();
     UFUNCTION(BlueprintPure,Category="Reditus|ATB") bool IsATBRunning() const { return bRunning; }
+    UFUNCTION(BlueprintPure,Category="Reditus|ATB|Escape") bool IsBattleClockPaused() const { return bPaused || bEscapeChallengeHeld; }
+    UFUNCTION(BlueprintPure,Category="Reditus|ATB|Escape") bool IsPlayerEscapeLocked(AActor* Unit) const;
+    UFUNCTION(BlueprintPure,Category="Reditus|ATB|Escape") float GetEscapeRecoveryRemaining() const { return static_cast<float>(EscapeRecoveryRemaining); }
+    /** Token-scoped hold; never changes an externally owned pause. */
+    bool HoldEscapeChallenge(int32 ActionToken);
+    /** Includes work already eligible for the single lane, but not skills still preparing. */
+    bool IsActionLaneBusy() const;
+    void ReleaseEscapeChallenge(int32 ActionToken);
+    void BeginEscapeRecovery(float BattleSeconds);
     UFUNCTION(BlueprintCallable,Category="Reditus|ATB") void SetUnitSpeedOverride(AActor* Unit,float Speed);
     UFUNCTION(BlueprintCallable,Category="Reditus|ATB") void ClearUnitSpeedOverride(AActor* Unit);
     UFUNCTION(BlueprintCallable,Category="Reditus|ATB|Timing") bool AddOrUpdateTimingEffect(AActor* Unit,const FReditusATBTimingEffect& Effect);
@@ -226,6 +235,12 @@ public:
 
 private:
     friend class FReditusATBConfusionTest;
+    friend class FReditusEscapeIntegrationTest;
+    friend class FReditusBridgeRescueTest;
+    int32 EscapeHoldToken = INDEX_NONE;
+    bool bEscapeChallengeHeld = false;
+    double EscapeRecoveryRemaining = 0.0;
+    void AdvanceEscapeRecovery(double Elapsed);
     TUniquePtr<ReditusATBCore::Scheduler> Scheduler;
     UPROPERTY(Transient) TMap<AActor*,int32> UnitIDs;
     UPROPERTY(Transient) TMap<AActor*,float> SpeedOverrides;

@@ -22,6 +22,7 @@
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -31,6 +32,11 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/Engine.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogReditusBattleHUD, Log, All);
 
@@ -756,6 +762,17 @@ namespace
             SkillType=static_cast<int32>(Number(Defaults,TEXT("skillType"),INDEX_NONE));
             if (Filter==2 && Scope<=0) Scope=3; // Revive picks a KO ally.
         }
+        if (bItem && Filter==2 && IsValid(Controller))
+        {
+            // Death removes KO actors from playerUnits/ATB. Phoenix Down keeps
+            // the corpse until revival completes, and still expects that actor.
+            // Resolve only corpses belonging to this battle's authoritative ID map.
+            const auto DeadIDs=DeadCharacterIDs(Battle);
+            for (TActorIterator<AActor> It(Controller->GetWorld()); It; ++It)
+                if (DeadIDs.Contains(NameValue(*It,TEXT("CharacterID"))) &&
+                    ObjectValue(*It,TEXT("battleController"))==Controller)
+                    Allies.AddUnique(*It);
+        }
         if (!bItem || Scope<=0)
         {
             switch (SkillType)
@@ -805,6 +822,57 @@ namespace
             Result.Initial=!Result.bGroup && Scope==3 && Result.Units.Contains(Owner) ? Owner : Result.Units[0];
         return Result;
     }
+
+#if WITH_DEV_AUTOMATION_TESTS
+    IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusRevivalTargetsTest,"Reditus.Items.RevivalTargets",
+        EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    bool FReditusRevivalTargetsTest::RunTest(const FString&)
+    {
+        auto* World=UWorld::CreateWorld(EWorldType::Game,false);
+        if (!TestNotNull(TEXT("Revival target fixture"),World)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+        auto* ControllerClass=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleController.BP_BattleController_C"));
+        auto* BattleClass=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_InteractionBattle.BP_InteractionBattle_C"));
+        auto* UnitClass=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/PlayerUnits/BP_PlayerUnitBase.BP_PlayerUnitBase_C"));
+        if (!TestTrue(TEXT("Real legacy classes"),ControllerClass && BattleClass && UnitClass)) return false;
+        FActorSpawnParameters Params; Params.bDeferConstruction=true;
+        auto* Controller=World->SpawnActor<AActor>(ControllerClass,FTransform::Identity,Params);
+        auto* OtherController=World->SpawnActor<AActor>(ControllerClass,FTransform::Identity,Params);
+        auto* Battle=World->SpawnActor<AActor>(BattleClass,FTransform::Identity,Params);
+        auto* Corpse=World->SpawnActor<AActor>(UnitClass,FTransform::Identity,Params);
+        auto* ForeignCorpse=World->SpawnActor<AActor>(UnitClass,FTransform::Identity,Params);
+        auto* Living=World->SpawnActor<AActor>(UnitClass,FTransform::Identity,Params);
+        if (!TestTrue(TEXT("Deferred fixture actors"),Controller && OtherController && Battle && Corpse && ForeignCorpse && Living)) return false;
+        SetObjectValue(Controller,TEXT("currentBattle"),Battle);
+        for (auto* Unit:{Corpse,ForeignCorpse,Living})
+        {
+            auto* ID=CastField<FNameProperty>(Property(Unit,TEXT("CharacterID")));
+            auto* HP=CastField<FIntProperty>(Property(Unit,TEXT("currentHP")));
+            if (!TestTrue(TEXT("ID/HP fields"),ID && HP)) return false;
+            ID->SetPropertyValue_InContainer(Unit,TEXT("Caeser"));
+            HP->SetPropertyValue_InContainer(Unit,Unit==Living ? 100 : 0);
+            SetObjectValue(Unit,TEXT("battleController"),Unit==ForeignCorpse ? OtherController : Controller);
+            SetBoolValue(Unit,TEXT("IsDead?"),Unit!=Living);
+        }
+        auto* Map=CastField<FMapProperty>(Property(Battle,TEXT("DeadCharactersByID")));
+        if (!TestNotNull(TEXT("Authoritative KO roster"),Map)) return false;
+        FScriptMapHelper Dead(Map,Map->ContainerPtrToValuePtr<void>(Battle));
+        const FName ID(TEXT("Caeser")); const FTransform Spawn=FTransform::Identity;
+        Dead.AddPair(&ID,&Spawn);
+        auto* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_UsableItems.DT_UsableItems"));
+        const FHUDTableRow Row(Table,TEXT("PheonixDown"));
+        if (!TestNotNull(TEXT("Existing Phoenix Down row"),Row.Data)) return false;
+        const TArray<FReditusBattleHUDUnit> NoCards;
+        auto Result=ListTargets(Controller,Living,EReditusHUDCommand::Items,Row,NoCards,nullptr);
+        TestEqual(TEXT("KO corpse removed from active arrays remains revivable"),Result.Initial,Corpse);
+        TestEqual(TEXT("Living and other-battle actors never enter the revival list"),Result.Units.Num(),1);
+        Dead.RemovePair(&ID);
+        Result=ListTargets(Controller,Living,EReditusHUDCommand::Items,Row,NoCards,nullptr);
+        TestEqual(TEXT("A corpse absent from the KO roster cannot be revived"),Result.Units.Num(),0);
+        return true;
+    }
+#endif
 
     bool CanUseATBListEntry(AActor* Unit,EReditusHUDCommand Command,const FHUDTableRow& Row,
         const FText* PartnerMessage=nullptr)
@@ -964,7 +1032,7 @@ namespace
 UReditusBattleHUDPresenterComponent::UReditusBattleHUDPresenterComponent()
 {
     PrimaryComponentTick.bCanEverTick=true;
-    PrimaryComponentTick.TickInterval=0.05f;
+    PrimaryComponentTick.TickInterval=0.f;
     WidgetClass=UReditusBattleHUDWidget::StaticClass();
     // Description tables contain gameplay Blueprint class references. Do not
     // load them from the native class default object during module startup.
@@ -991,6 +1059,7 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
         return nullptr;
     }
     HUD->CommandRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::HandleCommand);
+    HUD->SetEscapePresenter(this);
     HUD->GameplayInputRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::ForwardGameplayInput);
     UE_LOG(LogReditusBattleHUD, Log, TEXT("Hack negotiation v3 loaded."));
     HUD->SelectionRouter.BindUObject(this,&UReditusBattleHUDPresenterComponent::SelectCommandUnit);
@@ -1030,6 +1099,7 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
 
 void UReditusBattleHUDPresenterComponent::DestroyBattleHUD()
 {
+    CancelEscapeAttempt();
 #if REDITUS_HUD_HAS_ATB
     EndHackScene(this, Player, false, false);
 #endif
@@ -1832,6 +1902,12 @@ void UReditusBattleHUDPresenterComponent::HandleNativeMenuCancelled(AActor* Unit
 void UReditusBattleHUDPresenterComponent::TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime,TickType,ThisTickFunction);
+    // The challenge advances and paints every rendered game frame. It must not
+    // use one frame's real delta only once per 50 ms legacy HUD refresh.
+    if (IsValid(HUD)) TickEscape();
+    LegacyHUDRefreshElapsed+=FMath::Max(0.f,DeltaTime);
+    if (LegacyHUDRefreshElapsed<0.05f) return;
+    LegacyHUDRefreshElapsed=FMath::Fmod(LegacyHUDRefreshElapsed,0.05f);
     // Recorded results precede reward/save/exit callbacks. Check from tick,
     // outside the Blueprint call stack, and defer actor cleanup until exploration.
     FinishConfirmedDefeat();
@@ -2727,6 +2803,7 @@ bool UReditusBattleHUDPresenterComponent::HandleCommand(AActor* Unit,EReditusHUD
 bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,EReditusHUDCommand Command)
 {
     if (!IsValid(Unit) || bRouting) return false;
+    if (IsEscapeInputLocked() && Command!=EReditusHUDCommand::CycleBattleSpeed) return false;
     // Never promote a future ready entry by writing currentAttackingUnit.
     // Legacy commands are permitted only for the unit the existing controller owns.
     AActor* CurrentActor=CommandOwner(GetOwner());
@@ -2736,6 +2813,8 @@ bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,ERed
         if (bLogCommandRouting) UE_LOG(LogReditusBattleHUD,Log,TEXT("%s"),*LastRouteStatus);
         return false;
     }
+    if (Command==EReditusHUDCommand::Run && EscapeSettings.bEnabled && RunningATB(GetOwner()))
+        return StartEscapeAttempt(Unit);
     FName Function;
     switch (Command)
     {
@@ -2834,6 +2913,7 @@ AActor* UReditusBattleHUDPresenterComponent::FindTimedAttackOwner() const
 bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,FKey Key)
 {
     if (!IsValid(HUD) || bRouting) return false;
+    if (IsEscapeInputLocked() && ActionName!=HUD->InputActions.Speed) return true;
     TGuardValue<bool> Guard(bRouting,true);
 #if REDITUS_HUD_HAS_ATB
     AActor* BattleController=GetOwner();
@@ -2918,6 +2998,7 @@ bool UReditusBattleHUDPresenterComponent::ForwardGameplayInput(FName ActionName,
 
 bool UReditusBattleHUDPresenterComponent::SelectCommandUnit(AActor* Unit)
 {
+    if (IsEscapeInputLocked()) return false;
 #if REDITUS_HUD_HAS_ATB
     AActor* Controller=GetOwner();
     if (auto* ATB=RunningATB(Controller))

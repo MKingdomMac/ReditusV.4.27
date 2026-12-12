@@ -186,4 +186,25 @@ int main()
     assert(Events[0].Type==StageEventKind::Complete && Events[1].Type==StageEventKind::QuestComplete);
     Engine OrderLoad;Add(OrderLoad,A);assert(OrderLoad.Import({*Order.FindRecord(A.Key)},Error));
     assert(OrderLoad.TakeStageEvents().empty());
+    Engine Story;
+    auto Beats=QuestOf("Story",{TaskOf("StoryProgress",Kind::Custom,"StoryBeat",4)});
+    Add(Story,Beats); Add(Story,Hunt); Add(Story,Items);
+    assert(!Story.SetStoryCounter(Beats.Key,"StoryProgress",1,false));
+    assert(Story.Start(Beats.Key)); assert(Story.Start(Hunt.Key)); assert(Story.Start(Items.Key));
+    assert(Story.SetStoryCounter(Beats.Key,"StoryProgress",2,false));
+    assert(Story.GetCount(Beats.Key,"First","StoryProgress")==2);
+    assert(!Story.SetStoryCounter(Beats.Key,"WrongObjective",1,false));
+    assert(!Story.SetStoryCounter(Hunt.Key,"Kills",3,true));
+    assert(!Story.SetStoryCounter(Items.Key,"Potion",2,true));
+    assert(Story.SetStoryCounter(Beats.Key,"StoryProgress",INT_MAX,false));
+    assert(Story.GetCount(Beats.Key,"First","StoryProgress")==4 && Story.GetState(Beats.Key)==State::Ready);
+    assert(Story.SetStoryCounter(Beats.Key,"StoryProgress",1,true));
+    assert(Story.GetState(Beats.Key)==State::Active);
+    assert(Story.SetStoryCounter(Beats.Key,"StoryProgress",INT_MIN,false));
+    assert(Story.GetCount(Beats.Key,"First","StoryProgress")==0);
+    assert(Story.SetStoryCounter(Beats.Key,"StoryProgress",4,true)); assert(Story.Finish(Beats.Key));
+    assert(!Story.SetStoryCounter(Beats.Key,"StoryProgress",0,true));
+    Engine RestoredStory; Add(RestoredStory,Beats);
+    assert(RestoredStory.Import({*Story.FindRecord(Beats.Key)},Error));
+    assert(RestoredStory.GetState(Beats.Key)==State::Completed && RestoredStory.TakeStageEvents().empty());
 }

@@ -171,6 +171,7 @@ private:
     bool bAllowBuiltInFetchDelivery = false;
     UReditusQuestNPCComponent* FindNPCComponent(FName NPCID) const;
     friend class UReditusQuestUILibrary;
+    friend class UReditusStoryQuestLibrary;
     bool CommitRecruitment(FName CharacterID, FName NPCID, bool RemoveNPC);
     bool EnsureDefinition(FDataTableRowHandle Quest, FString& Error, TSet<FString>& Visiting);
     bool Prepare(FDataTableRowHandle Quest);

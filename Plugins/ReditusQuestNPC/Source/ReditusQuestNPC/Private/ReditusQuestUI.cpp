@@ -1,4 +1,5 @@
 #include "ReditusQuestUI.h"
+#include "ReditusStoryQuestLibrary.h"
 #include "ReditusQuestSubsystem.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -64,6 +65,7 @@ namespace
         const auto* Name = FindFProperty<FTextProperty>(Quest, TEXT("name"));
         const auto* Description = FindFProperty<FTextProperty>(Quest, TEXT("description"));
         const auto* Steps = FindFProperty<FIntProperty>(Quest, TEXT("steps"));
+        if (UReditusStoryQuestLibrary::FindMigration(Quest)) return;
         if (!Main || !Name || !Description || !Steps
             || !MatchesPage(Page, Main->GetPropertyValue_InContainer(Defaults), Completed, false)) return;
 

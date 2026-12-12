@@ -13,6 +13,9 @@ class CHAPTER1REDITUS_API UReditusPauseMenuStyle : public UBlueprintFunctionLibr
 
 public:
     UFUNCTION(BlueprintCallable, Category="Reditus|Pause Menu")
+    static void MoveInventorySelection(UUserWidget* Inventory,int32 Direction);
+
+    UFUNCTION(BlueprintCallable, Category="Reditus|Pause Menu")
     static void StylePauseRoot(UUserWidget* View);
 
     UFUNCTION(BlueprintCallable, Category="Reditus|Pause Menu")

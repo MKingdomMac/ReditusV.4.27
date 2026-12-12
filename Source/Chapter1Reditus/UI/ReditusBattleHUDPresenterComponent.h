@@ -5,6 +5,7 @@
 #include "Components/SlateWrapperTypes.h"
 #include "GameFramework/PlayerInput.h"
 #include "ReditusBattleHUDTypes.h"
+#include "ReditusEscapeTypes.h"
 #include "ReditusBattleHUDPresenterComponent.generated.h"
 
 class APlayerController;
@@ -36,6 +37,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Battle HUD") TSubclassOf<UReditusBattleHUDWidget> WidgetClass;
     UPROPERTY(BlueprintReadOnly, Transient, Category="Battle HUD") UReditusBattleHUDWidget* HUD = nullptr;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Battle HUD") bool bReadLegacyBattle = true;
+    /** Shared Run timing challenge, inputs, presentation, and party recovery. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Battle HUD|Escape") FReditusEscapeSettings EscapeSettings;
+    UFUNCTION(BlueprintPure, Category="Battle HUD|Escape") FReditusEscapeView GetEscapeView() const;
+    UFUNCTION(BlueprintPure, Category="Battle HUD|Escape") bool IsEscapeInputLocked() const;
+    /** These routes are also available to custom Blueprint input adapters. */
+    UFUNCTION(BlueprintCallable, Category="Battle HUD|Escape") bool HandleEscapeButton(FKey Key, bool bPressed, bool bRepeat = false);
+    UFUNCTION(BlueprintCallable, Category="Battle HUD|Escape") bool HandleEscapeAxis(FKey Key, float Value);
+    bool BeginEscapeExecution(AActor* Unit, int32 ActionToken);
+    void ForgetEscapeButton(FKey Key) { EscapeKeysDown.Remove(Key); }
     /** True uses the existing unit events. False opts into OnCommandRequested. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Battle HUD") bool bRouteLegacyCommands = true;
     /** Disable when a future multi-ready backend owns the player's command focus. */
@@ -98,6 +108,22 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    float LegacyHUDRefreshElapsed = 0.f;
+    friend class FReditusEscapeIntegrationTest;
+    FReditusEscapeChallenge EscapeChallenge;
+    TWeakObjectPtr<AActor> EscapeOwner;
+    TWeakObjectPtr<AActor> EscapeEncounter;
+    int32 EscapeActionToken = INDEX_NONE;
+    TSet<FKey> EscapeKeysDown;
+    FKey EscapeHeldKey;
+    float EscapeStickX = 0.f;
+    float EscapeStickY = 0.f;
+    bool bEscapeStickArmed = false;
+    bool StartEscapeAttempt(AActor* Unit);
+    void TickEscape();
+    void ResolveEscapeResult();
+    void CancelEscapeAttempt();
+    void PublishEscapeView();
     UPROPERTY(Transient) APlayerController* Player = nullptr;
     UPROPERTY(Transient) TArray<AActor*> PartyUnits;
     /** Display-only snapshots, retained across removal/destruction on KO. */

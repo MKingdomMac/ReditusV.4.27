@@ -129,6 +129,16 @@ namespace ReditusQuestNPCEditor
         if (!BP) { Result->SetBoolField(TEXT("Found"), false); return Result; }
         Result->SetBoolField(TEXT("Found"), true);
         Result->SetStringField(TEXT("ParentClass"), BP->ParentClass ? BP->ParentClass->GetPathName() : FString());
+        auto Defaults = MakeShared<FJsonObject>();
+        if (UObject* CDO = BP->GeneratedClass ? BP->GeneratedClass->GetDefaultObject() : nullptr)
+            for (TFieldIterator<FProperty> It(CDO->GetClass()); It; ++It)
+                if (It->HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible))
+                {
+                    FString Value;
+                    It->ExportTextItem(Value, It->ContainerPtrToValuePtr<void>(CDO), nullptr, CDO, PPF_None);
+                    Defaults->SetStringField(It->GetName(), Value);
+                }
+        Result->SetObjectField(TEXT("Defaults"), Defaults);
         TArray<UEdGraph*> Graphs;
         BP->GetAllGraphs(Graphs);
         TArray<TSharedPtr<FJsonValue>> GraphValues;
@@ -152,8 +162,11 @@ namespace ReditusQuestNPCEditor
                     auto V = MakeShared<FJsonObject>();
                     V->SetStringField(TEXT("Name"), P->PinName.ToString());
                     V->SetStringField(TEXT("Category"), P->PinType.PinCategory.ToString());
+                    V->SetStringField(TEXT("SubType"), P->PinType.PinSubCategoryObject.IsValid() ? P->PinType.PinSubCategoryObject->GetPathName() : FString());
+                    V->SetNumberField(TEXT("Container"), static_cast<int32>(P->PinType.ContainerType));
                     V->SetStringField(TEXT("Direction"), P->Direction == EGPD_Output ? TEXT("Output") : TEXT("Input"));
                     V->SetStringField(TEXT("DefaultValue"), P->DefaultValue);
+                    V->SetStringField(TEXT("DefaultText"), P->DefaultTextValue.ToString());
                     V->SetStringField(TEXT("DefaultObject"), P->DefaultObject ? P->DefaultObject->GetPathName() : FString());
                     TArray<TSharedPtr<FJsonValue>> Links;
                     for (auto* L : P->LinkedTo) if (L && L->GetOwningNode())

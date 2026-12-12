@@ -1,7 +1,11 @@
 #include "ReditusATBComponent.h"
+#include "../Presentation/ReditusAmpPresentationComponent.h"
 #include "ReditusHackTargeting.h"
 #include "ReditusATBCore.h"
 #include "ReditusAmpRules.h"
+#include "ReditusFirstBattleRescue.h"
+#include "../UI/ReditusBattleHUDPresenterComponent.h"
+#include "../ReditusEnemyPhaseComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -534,6 +538,7 @@ bool UReditusATBComponent::StartATB()
         return false;
     }
     bRunning=true; PulseElapsed=0.0;
+    if (auto* Presentation=GetOwner()->FindComponentByClass<UReditusAmpPresentationComponent>()) Presentation->ResetActionCameraHistory();
     return true;
 }
 void UReditusATBComponent::StopATB()
@@ -542,6 +547,8 @@ void UReditusATBComponent::StopATB()
     bStopping=true;
     ++ClockEpoch;
     bRunning=false;
+    bEscapeChallengeHeld=false; EscapeHoldToken=INDEX_NONE; EscapeRecoveryRemaining=0.0;
+    if (auto* Presentation=GetOwner()->FindComponentByClass<UReditusAmpPresentationComponent>()) Presentation->ResetActionCameraHistory();
     const TArray<FReditusATBUnitView> Before=GetUnitStates();
     TArray<FReditusATBAction> Cancelled;
     PendingActions.GenerateValueArray(Cancelled);
@@ -574,6 +581,65 @@ void UReditusATBComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
     StopATB();
     Super::EndPlay(EndPlayReason);
 }
+
+bool UReditusATBComponent::IsPlayerEscapeLocked(AActor* Unit) const
+{ return bRunning && EscapeRecoveryRemaining>0.0 && IsLegacyPlayer(Unit); }
+
+bool UReditusATBComponent::IsActionLaneBusy() const
+{
+    if (Scheduler->ActiveWork().Kind!=ReditusATBCore::WorkKind::None) return true;
+    for (const auto& Unit:Scheduler->Snapshot())
+        if (Unit.State==ReditusATBCore::Phase::Queued || Unit.State==ReditusATBCore::Phase::CycleStart ||
+            Unit.State==ReditusATBCore::Phase::CycleEnd) return true;
+    return false;
+}
+
+bool UReditusATBComponent::HoldEscapeChallenge(int32 ActionToken)
+{
+    const auto Active=Scheduler->ActiveWork();
+    const auto* Action=PendingActions.Find(ActionToken);
+    if (!bRunning || bEscapeChallengeHeld || Active.Kind!=ReditusATBCore::WorkKind::Action ||
+        Active.Action!=ActionToken || !Action || Action->ActionID!=TEXT("Reditus.RunEscape")) return false;
+    EscapeHoldToken=ActionToken; bEscapeChallengeHeld=true;
+    return true;
+}
+
+void UReditusATBComponent::ReleaseEscapeChallenge(int32 ActionToken)
+{
+    if (EscapeHoldToken!=ActionToken) return;
+    EscapeHoldToken=INDEX_NONE; bEscapeChallengeHeld=false;
+}
+
+void UReditusATBComponent::BeginEscapeRecovery(float BattleSeconds)
+{
+    if (!bRunning) return;
+    EscapeRecoveryRemaining=FMath::Max(EscapeRecoveryRemaining,
+        FMath::IsFinite(BattleSeconds) ? static_cast<double>(FMath::Clamp(BattleSeconds,0.f,300.f)) : 10.0);
+    for (const auto& Pair:UnitIDs)
+    {
+        UpdateTimingRates(Pair.Key,Pair.Value);
+        if (!IsPlayerEscapeLocked(Pair.Key)) continue;
+        // Forget accepted defence/timing inputs. The next enemy hit must be unblocked.
+        for (const FName Name:{FName(TEXT("IsDefending")),FName(TEXT("Blocked")),FName(TEXT("Blocked Notify")),FName(TEXT("ParryNotified"))})
+            if (auto* Field=FindFProperty<FBoolProperty>(Pair.Key->GetClass(),Name)) Field->SetPropertyValue_InContainer(Pair.Key,false);
+    }
+}
+
+void UReditusATBComponent::AdvanceEscapeRecovery(double Elapsed)
+{
+    const auto Settings=CoreSettings(Tuning,bFreezeLegacyStagger);
+    const double Held=FMath::Min(EscapeRecoveryRemaining,Elapsed);
+    if (Held>0.0)
+    {
+        BeginEscapeRecovery(0.f); // Also clears any legacy block flags written since last tick.
+        Scheduler->Advance(Held,Settings);
+        EscapeRecoveryRemaining=FMath::Max(0.0,EscapeRecoveryRemaining-Held);
+        if (EscapeRecoveryRemaining<=0.0)
+            for (const auto& Pair:UnitIDs) UpdateTimingRates(Pair.Key,Pair.Value);
+    }
+    // Split at the expiry boundary: party gauges never gain the held portion of a frame.
+    if (Elapsed>Held) Scheduler->Advance(Elapsed-Held,Settings);
+}
 void UReditusATBComponent::SetUnitSpeedOverride(AActor* Unit,float Speed)
 {
     if (UnitIDs.Contains(Unit)) SpeedOverrides.Add(Unit,Speed);
@@ -585,6 +651,12 @@ void UReditusATBComponent::ClearUnitSpeedOverride(AActor* Unit)
 void UReditusATBComponent::UpdateTimingRates(AActor* Unit,int32 UnitID)
 {
     std::vector<ReditusATBCore::TimingEffect> Effects;
+    if (IsPlayerEscapeLocked(Unit))
+    {
+        ReditusATBCore::TimingEffect Recovery;
+        Recovery.PauseGauge=true; Recovery.PausePreparation=true;
+        Effects.push_back(Recovery);
+    }
     if (const FReditusATBTimingEffectList* List=TimingEffects.Find(Unit))
         for (const FReditusATBTimingEffect& Effect : List->Entries)
         {
@@ -695,7 +767,7 @@ bool UReditusATBComponent::CanIssueCommands(AActor* Unit) const
 }
 bool UReditusATBComponent::CanSubmitReadyAction(AActor* Unit) const
 {
-    if (!bRunning || !UnitAlive(Unit) || IsIncapacitated(Unit) || IsUnitStaggered(Unit)) return false;
+    if (!bRunning || IsBattleClockPaused() || IsPlayerEscapeLocked(Unit) || !UnitAlive(Unit) || IsIncapacitated(Unit) || IsUnitStaggered(Unit)) return false;
     const int32* Identity=UnitIDs.Find(Unit);
     const ReditusATBCore::Unit* State=Identity ? Scheduler->Find(*Identity) : nullptr;
     return State && !State->CommandBlocked && State->State==ReditusATBCore::Phase::Ready;
@@ -845,7 +917,7 @@ void UReditusATBComponent::AdvanceFrozenStaggerRecovery()
             Scheduler->ConsumeBlockedRecovery(State.ID); ++Pulse)
         {
             AdvanceLegacyStaggerRecovery(Unit);
-            if (!bRunning || bPaused || ClockEpoch!=Epoch) return;
+            if (!bRunning || IsBattleClockPaused() || ClockEpoch!=Epoch) return;
         }
         if (UnitIDs.Contains(Unit) && !IsUnitStaggered(Unit)) Scheduler->SetCommandBlocked(State.ID,false);
     }
@@ -1016,6 +1088,9 @@ bool UReditusATBComponent::RevalidateActionTargets(FReditusATBAction& Action) co
 }
 void UReditusATBComponent::NotifyCycleStartCompleted(AActor* Unit,int32 CycleToken,bool bFirst,bool bCanAct)
 {
+    // Phase turn triggers must precede OnUnitReady, where the AI commits its next skill.
+    if (IsValid(Unit)) if (auto* Phases=Unit->FindComponentByClass<UReditusEnemyPhaseComponent>())
+        if (Phases->bObserveCombat) Phases->NotifyTurnStarted(GetUnitState(Unit).CompletedCycles+1);
     if (Tuning.AmpTiming==EReditusATBAmpTiming::PersonalCycle &&
         (!bFirst || Tuning.bAmpOnFirstCycle) && (bCanAct || Tuning.bAmpOnSkippedCycles)) RequestAmp(Unit);
     // The AMP Blueprint callback may stop the clock or remove this actor.
@@ -1201,7 +1276,21 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
         if (CompleteAction(ActionToken)) OnActionCancelled.Broadcast(Copy, false);
         return;
     }
+    if (Copy.Kind==EReditusATBActionKind::Custom && Copy.ActionID==TEXT("Reditus.RunEscape"))
+    {
+        Saved->bExecutionDispatched=true;
+        auto* Presenter=GetOwner()->FindComponentByClass<UReditusBattleHUDPresenterComponent>();
+        if (!Presenter || !Presenter->BeginEscapeExecution(Copy.Unit,ActionToken)) CompleteAction(ActionToken);
+        return;
+    }
     if (AdvanceEnemyAmpBuildup(*Saved, Elapsed)) return;
+
+    // Shared by Attack, Skill and Overdrive, after committed targets are valid.
+    // The pending action retains AMP while the cinematic lead-in runs; the
+    // original adapter receives it only after the camera is ready. Multi-hit
+    // callbacks never revisit this gate once bExecutionDispatched is true.
+    if (auto* Presentation=GetOwner()->FindComponentByClass<UReditusAmpPresentationComponent>())
+        if (!Presentation->PrepareActionCamera(*Saved)) return;
 
     Saved->Targets = MoveTemp(Copy.Targets);
     Saved->Kind = Copy.Kind;
@@ -1223,13 +1312,15 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
         }
         Hack->TargetMode=ActiveHackTargetMode;
     }
+    if (IsValid(Copy.Unit)) if (auto* Phases=Copy.Unit->FindComponentByClass<UReditusEnemyPhaseComponent>())
+        Phases->NotifyActionExecuting(Copy.ActionID,Copy.LegacyClass);
     OnExecuteActionRequested.Broadcast(Copy);
 }
 
 void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime,TickType,ThisTickFunction);
-    if (!bRunning || bPaused) return;
+    if (!bRunning || IsBattleClockPaused()) return;
     const uint64 TickEpoch=ClockEpoch;
     TArray<AActor*> Removed;
     for (const auto& Pair : UnitIDs)
@@ -1244,33 +1335,37 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
     for (AActor* Unit : Removed)
     {
         UnregisterUnit(Unit);
-        if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+        if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
     }
     SynchronizeLegacyStagger();
-    if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+    if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
     SynchronizeLegacyConfusion();
-    if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+    if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
+    // The old turn-order branch owned the bridge rescue. ATB must check the
+    // same story gate before selecting new work, never during an attack/end.
+    if (Scheduler->ActiveWork().Kind==ReditusATBCore::WorkKind::None &&
+        ReditusFirstBattleRescue::TryBegin(*this)) return;
     const double Elapsed=ReditusATBCore::NonNegative(DeltaTime)*ReditusATBCore::NonNegative(Tuning.ClockMultiplier);
     if (!std::isfinite(Elapsed) || Elapsed<=0.0) return;
     // A pushed-back READY unit refills in the same cycle, without replaying start effects.
     TArray<FReditusATBUnitView> Before=GetUnitStates();
-    Scheduler->Advance(Elapsed,CoreSettings(Tuning,bFreezeLegacyStagger));
+    AdvanceEscapeRecovery(Elapsed);
     AdvanceFrozenStaggerRecovery();
-    if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+    if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
     for (const FReditusATBUnitView& State : Before)
         if (State.Phase==EReditusATBPhase::Filling)
         {
             const FReditusATBUnitView After=GetUnitState(State.Unit);
             if (After.Phase==EReditusATBPhase::Ready && After.CycleToken==State.CycleToken) NotifyReady(State.Unit,State.CycleToken);
-            if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+            if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
         }
-    if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+    if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
     if (Tuning.AmpTiming==EReditusATBAmpTiming::SharedPulse && FMath::IsFinite(Tuning.SharedAmpPulseSeconds) && Tuning.SharedAmpPulseSeconds>0.f)
     {
         PulseElapsed+=Elapsed;
         const double Interval=Tuning.SharedAmpPulseSeconds;
         int32 Pulses=0;
-        while (PulseElapsed>=Interval && bRunning && !bPaused && Pulses<FMath::Max(1,Tuning.MaxAmpPulsesPerTick))
+        while (PulseElapsed>=Interval && bRunning && !IsBattleClockPaused() && Pulses<FMath::Max(1,Tuning.MaxAmpPulsesPerTick))
         {
             ++Pulses;
             PulseElapsed-=Interval;
@@ -1279,12 +1374,12 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
             for (AActor* Unit : Recipients)
             {
                 if (UnitIDs.Contains(Unit)) RequestAmp(Unit);
-                if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+                if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
             }
         }
     }
     else PulseElapsed=0.0;
-    if (!bRunning || bPaused) return;
+    if (!bRunning || IsBattleClockPaused()) return;
     if (Tuning.bAllowEffectFreeReadinessDuringActions &&
         Scheduler->ActiveWork().Kind==ReditusATBCore::WorkKind::Action)
     {
@@ -1303,7 +1398,7 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
             {
                 ClearDefendStance(ReadyUnit);
                 NotifyCycleStartCompleted(ReadyUnit,Candidate.Cycle,Candidate.CompletedCycles==0,true);
-                if (!bRunning || bPaused || ClockEpoch!=TickEpoch) return;
+                if (!bRunning || IsBattleClockPaused() || ClockEpoch!=TickEpoch) return;
             }
         }
     }

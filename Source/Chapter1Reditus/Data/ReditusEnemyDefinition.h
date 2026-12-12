@@ -10,6 +10,8 @@
 
 class UPixel2DAnimInstance;
 class UPaperZDAnimInstance;
+class USoundBase;
+class UParticleSystem;
 
 /*
  * STATIC enemy definition data.
@@ -95,8 +97,8 @@ UENUM(BlueprintType)
 enum class EReditusEnemyPhaseTrigger : uint8
 {
 	None				 UMETA(DisplayName = "None / Manual"),
-	AfterStagger		 UMETA(DisplayName = "After Stagger"),
-	StaggerCountAtLeast UMETA(DisplayName = "Stagger Count At Least"),
+	AfterStagger		 UMETA(DisplayName = "After Stagger Recovery"),
+	StaggerCountAtLeast UMETA(DisplayName = "Stagger Count At Least (after recovery)"),
 	HPBelowPercent		 UMETA(DisplayName = "HP Below Percent"),
 	TurnNumberAtLeast	 UMETA(DisplayName = "Turn Number At Least"),
 	Custom				 UMETA(DisplayName = "Custom")
@@ -194,6 +196,24 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Phase|AI")
 	FSoftClassPath SpecialBehaviorClass;
+
+	/** Empty generates a message describing the weakness, skill or behavior changes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Notification", meta=(MultiLine="true"))
+	FText NotificationText;
+	/** Empty uses the phase component's default notification sound. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Notification")
+	TSoftObjectPtr<USoundBase> NotificationSound;
+	/** Optional charged skill, selected through the existing skill/target/MP pipeline. ID takes priority over class. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge")
+	FName SpecialSkillID = NAME_None;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge", meta=(MetaClass="/Script/Engine.Actor", BlueprintBaseOnly="true", AllowAbstract="false"))
+	FSoftClassPath SpecialSkillClass;
+	/** Number of this enemy's upcoming turns until the special skill is ready. Never counts other units' turns. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge", meta=(ClampMin="1", ClampMax="99"))
+	int32 SpecialSkillDelayTurns = 2;
+	/** Optional Cascade effect while charging. Empty uses the component default. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge")
+	TSoftObjectPtr<UParticleSystem> ChargeParticle;
 };
 
 USTRUCT(BlueprintType)
@@ -209,6 +229,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Identity")
 	FText DisplayName;
+
+	/** Identification/aura only. Stats, weaknesses, skills and rewards remain explicitly authored. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Identity", meta=(DisplayName="Is Elite"))
+	bool bIsElite = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Identity", meta = (MultiLine = "true"))
 	FText Description;

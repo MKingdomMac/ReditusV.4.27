@@ -6,6 +6,7 @@
 #include "Styling/SlateTypes.h"
 #include "Fonts/SlateFontInfo.h"
 #include "ReditusBattleHUDTypes.h"
+#include "ReditusEscapeTypes.h"
 #include "ReditusBattleHUDWidget.generated.h"
 
 class UBorder;
@@ -23,6 +24,8 @@ class UTexture2D;
 class USoundBase;
 class IInputProcessor;
 class UReditusBattleHUDWidget;
+class UReditusBattleHUDPresenterComponent;
+class UReditusEscapeRunnerWidget;
 
 /** Internal contextual button; it does not own gameplay state. */
 UCLASS()
@@ -176,6 +179,15 @@ public:
     bool HandleBattleKeyDown(FKey Key, bool bRepeat);
     bool HandleBattleKeyUp(FKey Key);
     bool HandleBattleAnalog(FKey Key, float Previous, float Current);
+    /** Observed ahead of ordinary combat input, including zero-valued stick samples. */
+    bool ObserveEscapeButton(FKey Key, bool bPressed, bool bRepeat = false);
+    bool ObserveEscapeAxis(FKey Key, float Value);
+    void SetEscapePresenter(UReditusBattleHUDPresenterComponent* Presenter);
+    void SetEscapeView(const FReditusEscapeView& View, const FReditusEscapeSettings& Settings);
+    /** Nonblocking battle notice, independent of action names and command/target menus. */
+    UFUNCTION(BlueprintCallable, Category="Battle HUD|Notices") void ShowBattleNotice(FText Message, float Seconds = 4.f);
+    UPROPERTY(BlueprintReadOnly, Transient, Category="Battle HUD|Notices") FText CurrentBattleNotice;
+    UPROPERTY(BlueprintReadOnly, Transient, Category="Battle HUD|Escape") FReditusEscapeView EscapeView;
 
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -187,6 +199,24 @@ protected:
     virtual FReply NativeOnMouseWheel(const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
+    UPROPERTY(Transient) UBorder* NoticeFrame = nullptr;
+    UPROPERTY(Transient) UTextBlock* NoticeText = nullptr;
+    struct FNotice { FText Message; float Seconds; };
+    TArray<FNotice> NoticeQueue;
+    float NoticeRemaining = 0.f;
+    void AdvanceBattleNotices(float Seconds);
+    UPROPERTY(Transient) UReditusBattleHUDPresenterComponent* EscapePresenter = nullptr;
+    UPROPERTY(Transient) UBorder* EscapeFrame = nullptr;
+    UPROPERTY(Transient) USizeBox* EscapePanelSize = nullptr;
+    UPROPERTY(Transient) UTextBlock* EscapeTitle = nullptr;
+    UPROPERTY(Transient) UTextBlock* EscapeInstruction = nullptr;
+    UPROPERTY(Transient) UTextBlock* EscapePrompt = nullptr;
+    UPROPERTY(Transient) UTextBlock* EscapeCountdown = nullptr;
+    UPROPERTY(Transient) USizeBox* EscapeBarSize = nullptr;
+    UPROPERTY(Transient) UImage* EscapeFill = nullptr;
+    UPROPERTY(Transient) UImage* EscapeZone = nullptr;
+    UPROPERTY(Transient) UReditusEscapeRunnerWidget* EscapeMarker = nullptr;
+    void BuildEscapeOverlay();
     struct FEnemyBadge
     {
         UVerticalBox* Stack = nullptr;

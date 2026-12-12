@@ -1,4 +1,5 @@
 #include "ReditusBattleHUDWidget.h"
+#include "ReditusBattleHUDPresenterComponent.h"
 #include "../ATB/ReditusHackTargeting.h"
 #include "ReditusBattleHUDPolicy.h"
 #include "ReditusBattleHUDInputPolicy.h"
@@ -194,6 +195,7 @@ namespace
         virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
         {
             if (!CanObserve(Event.GetUserIndex())) return false;
+            if (HUD->ObserveEscapeButton(Event.GetKey(),true,Event.IsRepeat())) return true;
             if (ReditusHackTargeting::IsRecruitmentActive(HUD->GetOwningPlayer()))
             {
                 if (!Event.IsRepeat()) HUD->ObserveKey(Event.GetKey());
@@ -212,6 +214,7 @@ namespace
             if (CanObserve(Event.GetUserIndex()) && HackKeysDown.Remove(Event.GetKey()) > 0) return true;
             if (!CanObserve(Event.GetUserIndex())) return false;
             const FKey Key = Event.GetKey();
+            if (HUD->ObserveEscapeButton(Key,false)) return true;
             if (OdinKeysDown.Remove(Key) > 0)
             {
                 if (Key == OdinChargeKey) AdvanceOdinCharge(true);
@@ -225,6 +228,7 @@ namespace
             const float Value = Event.GetAnalogValue();
             const float Previous = PreviousAxes.FindRef(Event.GetKey());
             PreviousAxes.Add(Event.GetKey(), Value);
+            if (CanObserve(Event.GetUserIndex()) && HUD->ObserveEscapeAxis(Event.GetKey(),Value)) return true;
             if (CanObserve(Event.GetUserIndex()) && Event.GetKey() == EKeys::Gamepad_LeftY)
             {
                 const int32 Up = ReditusHUDInputPolicy::TriggerEdge(FMath::Max(0.f, Previous), FMath::Max(0.f, Value));
@@ -712,6 +716,22 @@ void UReditusBattleHUDWidget::BuildLayout()
     ActionPlacement->SetPosition(FVector2D(0.f,16.f));
     ActionPlacement->SetAutoSize(true);
 
+    NoticeText=MakeText(FText::GetEmpty(),23);
+    NoticeText->SetAutoWrapText(true);
+    NoticeText->SetJustification(ETextJustify::Center);
+    NoticeText->SetColorAndOpacity(Gold);
+    USizeBox* NoticeSize=WidgetTree->ConstructWidget<USizeBox>();
+    NoticeSize->SetWidthOverride(820.f);
+    NoticeSize->AddChild(NoticeText);
+    NoticeFrame=MakeFrame(NoticeSize,FMargin(20.f,10.f));
+    NoticeFrame->SetVisibility(ESlateVisibility::Collapsed);
+    auto* NoticePlacement=DesignCanvas->AddChildToCanvas(NoticeFrame);
+    NoticePlacement->SetAnchors(FAnchors(0.5f,0.f));
+    NoticePlacement->SetAlignment(FVector2D(0.5f,0.f));
+    NoticePlacement->SetPosition(FVector2D(0.f,90.f));
+    NoticePlacement->SetAutoSize(true);
+    NoticePlacement->SetZOrder(90);
+
     FButtonView Speed = MakeButton(EReditusHUDCommand::CycleBattleSpeed,Text(TEXT("BATTLE SPEED 1x")));
     SpeedText = Speed.Label;
     UtilityButtons.Add(Speed);
@@ -810,6 +830,7 @@ void UReditusBattleHUDWidget::BuildLayout()
     if (HostedMenu) MenuHost->AddChildToOverlay(HostedMenu);
     Party.SetNum(ReditusHUDPolicy::MaxActiveUnits);
     BuildCards();
+    BuildEscapeOverlay();
     Refresh();
 }
 
@@ -1447,6 +1468,7 @@ bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) cons
     if (bInputSuspended || UGameplayStatics::IsGamePaused(this) ||
         ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
     if (Command==EReditusHUDCommand::CycleBattleSpeed) return true;
+    if (EscapePresenter && EscapePresenter->IsEscapeInputLocked()) return false;
     if (Command==EReditusHUDCommand::Block) return IsValid(GetOwningPlayer());
     if (Command==EReditusHUDCommand::Cancel) return IsMenuOpen() || (bTargetSelectionActive && IsValid(GetSelectedUnit()));
     if (Command==EReditusHUDCommand::ToggleAlternate) return bCommandsEnabled && !IsMenuOpen();
@@ -1461,7 +1483,7 @@ bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) cons
     case EReditusHUDCommand::Overdrive: return ReditusHUDPolicy::CanOverdrive(Allowed,Data->bCanOverdrive,Data->bOverdriveEntered);
     case EReditusHUDCommand::Hack: return Data->bCanHack;
     case EReditusHUDCommand::ChangeParty: return bAllowPartyChanges;
-    case EReditusHUDCommand::Run: return bAllowRun;
+    case EReditusHUDCommand::Run: return bAllowRun && !ReditusHackTargeting::HasFlag(GetOwningPlayer(),TEXT("Can'tFlee"));
     case EReditusHUDCommand::IncreaseAmp: return Data->CommittedAmp<Data->TotalAmp;
     case EReditusHUDCommand::DecreaseAmp: return Data->CommittedAmp>0;
     case EReditusHUDCommand::ReadyAlly:
@@ -2073,6 +2095,7 @@ bool UReditusBattleHUDWidget::HasGameInputFocus(bool bAllowFocusHandoff) const
 void UReditusBattleHUDWidget::NativeTick(const FGeometry& Geometry,float DeltaTime)
 {
     Super::NativeTick(Geometry,DeltaTime);
+    AdvanceBattleNotices(DeltaTime);
     UpdateEnemyBadgePositions(Geometry);
     if ((PressedKeys.Num()>0 || bAlternateCommands) && !HasGameInputFocus()) { PressedKeys.Reset(); SetAlternateCommands(false); }
     const FReditusBattleHUDUnit* Data=Selected();
@@ -2082,8 +2105,33 @@ void UReditusBattleHUDWidget::NativeTick(const FGeometry& Geometry,float DeltaTi
         if (View.Command==EReditusHUDCommand::Overdrive) View.Button->SetRenderOpacity(Pulse);
 }
 
+void UReditusBattleHUDWidget::ShowBattleNotice(FText Message,float Seconds)
+{
+    if (Message.IsEmpty()) return;
+    if (NoticeQueue.Num()>=6) NoticeQueue.RemoveAt(0);
+    NoticeQueue.Add({Message,FMath::IsFinite(Seconds) ? FMath::Clamp(Seconds,1.f,15.f) : 4.f});
+    AdvanceBattleNotices(0.f);
+}
+
+void UReditusBattleHUDWidget::AdvanceBattleNotices(float Seconds)
+{
+    if (!NoticeFrame || !NoticeText) return;
+    NoticeRemaining=FMath::Max(0.f,NoticeRemaining-FMath::Max(0.f,Seconds));
+    if (NoticeRemaining>0.f) return;
+    if (NoticeQueue.Num()==0)
+    {
+        NoticeFrame->SetVisibility(ESlateVisibility::Collapsed);
+        CurrentBattleNotice=FText::GetEmpty(); return;
+    }
+    const FNotice Next=NoticeQueue[0]; NoticeQueue.RemoveAt(0);
+    CurrentBattleNotice=Next.Message; NoticeRemaining=Next.Seconds;
+    NoticeText->SetText(CurrentBattleNotice);
+    NoticeFrame->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
 bool UReditusBattleHUDWidget::HandleTimedAttackKeyDown(FKey Key,bool bRepeat)
 {
+    if (EscapePresenter && EscapePresenter->IsEscapeInputLocked()) return true;
     if (Key!=(Key.IsGamepadKey() ? GamepadKeys.Block : KeyboardBlockKey)) return false;
     if (bRepeat || PressedKeys.Contains(Key)) return PressedKeys.Contains(Key);
     if (!GameplayInputRouter.IsBound() || !GameplayInputRouter.Execute(InputActions.TimedAttack,Key)) return false;
@@ -2136,6 +2184,14 @@ bool UReditusBattleHUDWidget::HandleBattleKeyDown(FKey Key,bool bRepeat)
         if (!bRepeat) RequestCommand(EReditusHUDCommand::CycleBattleSpeed);
         return Owned();
     }
+    if (Key==GamepadKeys.More || Key==KeyboardMoreKey)
+    {
+        // Keep both edges in the battle HUD even when a target/list/action
+        // temporarily hides commands. Shift also has legacy Sprint/Skip binds.
+        if (bCommandsEnabled && !bListOpen && !bTargetSelectionActive && !HostedMenu)
+            SetAlternateCommands(true);
+        return Owned();
+    }
     if (bTargetSelectionActive && !IsMenuOpen())
     {
         const int32 Face=Key==GamepadKeys.Bottom ? 0 : Key==GamepadKeys.Right ? 2 : -1;
@@ -2158,12 +2214,6 @@ bool UReditusBattleHUDWidget::HandleBattleKeyDown(FKey Key,bool bRepeat)
     }
     if (HostedMenu) return false;
     const bool Root=bCommandsEnabled && !bListOpen && !bTargetSelectionActive;
-    if (Key==GamepadKeys.More || Key==KeyboardMoreKey)
-    {
-        if (!Root) return false;
-        SetAlternateCommands(true);
-        return Owned();
-    }
     if (Gamepad)
     {
         const FKey Faces[] = {GamepadKeys.Bottom,GamepadKeys.Left,GamepadKeys.Right,GamepadKeys.Top};
@@ -2231,7 +2281,10 @@ bool UReditusBattleHUDWidget::HandleBattleKeyUp(FKey Key)
 {
     const bool Owned=PressedKeys.Remove(Key)>0;
     if (Key==GamepadKeys.More || Key==KeyboardMoreKey)
+    {
         SetAlternateCommands(PressedKeys.Contains(GamepadKeys.More) || PressedKeys.Contains(KeyboardMoreKey));
+        return true;
+    }
     return Owned;
 }
 

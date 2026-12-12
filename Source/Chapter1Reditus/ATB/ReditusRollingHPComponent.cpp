@@ -102,7 +102,7 @@ bool UReditusRollingHPComponent::Publish(int32 HP)
 void UReditusRollingHPComponent::TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime,TickType,ThisTickFunction);
-    if (!bBattleAttached || !ATB.IsValid() || !ATB->IsATBRunning() || ATB->bPaused || !bBridgeSeen) return;
+    if (!bBattleAttached || !ATB.IsValid() || !ATB->IsATBRunning() || ATB->IsBattleClockPaused() || !bBridgeSeen) return;
     AActor* Unit=GetOwner();
     if (!IsValid(Unit)) return;
     const int32 Current=HPValue(Unit,TEXT("currentHP"));

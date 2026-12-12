@@ -2,21 +2,40 @@
 
 UReditusEnemyPhaseComponent::UReditusEnemyPhaseComponent()
 {
-	PrimaryComponentTick.bCanEverTick = false;
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PrePhysics;
+	DefaultNotificationSound = FSoftObjectPath(TEXT("/Game/Sounds/JrpgBlueprintSounds/CUE_Confirm.CUE_Confirm"));
+	DefaultChargeParticle = FSoftObjectPath(TEXT("/Game/Particles/GoodParticleStatus/Particles/Buff_Status/PS_GPS_Buff_Nebula1.PS_GPS_Buff_Nebula1"));
 }
 
 void UReditusEnemyPhaseComponent::InitializeFromEnemyDefinition(
 	const FReditusEnemyDefinition& EnemyDefinition)
 {
+	CancelSpecialSkill();
 	CurrentPhaseIndex = -1;
 	TotalStaggerCount = 0;
 	CurrentTurnNumber = 0;
 
-	PhaseDefinitions = EnemyDefinition.Phases;
+	// Some imported rows contain a single empty manual placeholder. It must not
+	// hide an authored class phase, while named/manual gates remain intentional.
+	const bool bHasTablePhases = EnemyDefinition.Phases.ContainsByPredicate([](const FReditusEnemyPhase& Phase)
+	{
+		return Phase.Trigger!=EReditusEnemyPhaseTrigger::None || !Phase.PhaseID.IsNone() ||
+			Phase.ElementAffinityOverride.Num()>0 || Phase.SkillMode!=EReditusEnemyPhaseSkillMode::KeepCurrent ||
+			!Phase.AIProfileID.IsNone() || !Phase.SpecialBehaviorClass.IsNull() ||
+			!Phase.SpecialSkillID.IsNone() || !Phase.SpecialSkillClass.IsNull() || !Phase.NotificationText.IsEmpty();
+	});
+	PhaseDefinitions = bHasTablePhases ? EnemyDefinition.Phases : Phases;
 	CurrentElementAffinity = EnemyDefinition.ElementAffinity;
 	CurrentSkills = EnemyDefinition.Skills;
 	CurrentAIProfileID = EnemyDefinition.AIProfileID;
 	CurrentSpecialBehaviorClass = EnemyDefinition.SpecialBehaviorClass;
+	bInitialized = true;
+	bSkillOverride = false;
+	bWasStaggered = false; LastStaggerBuff.Reset(); LastObservedCycle=INDEX_NONE;
+	bAwaitingStaggerRecovery = false;
+	LastNotification=FText::GetEmpty();
+	SetPhaseAIProfile(NAME_None);
 }
 
 bool UReditusEnemyPhaseComponent::HasNextPhase() const
@@ -104,11 +123,12 @@ bool UReditusEnemyPhaseComponent::DoesNextPhaseMatchTurn(
 
 bool UReditusEnemyPhaseComponent::EnterNextPhase()
 {
-	if (!HasNextPhase())
+	if (!HasNextPhase() || bAwaitingStaggerRecovery || IsOwnerStaggered())
 	{
 		return false;
 	}
 
+	CancelSpecialSkill();
 	++CurrentPhaseIndex;
 
 	const FReditusEnemyPhase& NewPhase =
@@ -133,6 +153,7 @@ bool UReditusEnemyPhaseComponent::EnterNextPhase()
 	default:
 		break;
 	}
+	if (NewPhase.SkillMode != EReditusEnemyPhaseSkillMode::KeepCurrent) bSkillOverride = true;
 
 	if (!NewPhase.AIProfileID.IsNone())
 	{
@@ -144,21 +165,25 @@ bool UReditusEnemyPhaseComponent::EnterNextPhase()
 		CurrentSpecialBehaviorClass = NewPhase.SpecialBehaviorClass;
 	}
 
+	ApplyRuntimePhase(NewPhase);
+	BeginPhasePresentation(NewPhase);
 	OnPhaseChanged.Broadcast(CurrentPhaseIndex, NewPhase);
 	return true;
 }
 
 bool UReditusEnemyPhaseComponent::NotifyEnemyStaggered()
 {
-	++TotalStaggerCount;
-
-	// One phase per stagger event.
-	if (DoesNextPhaseMatchStagger())
-	{
-		return EnterNextPhase();
-	}
-
+	if (!bAwaitingStaggerRecovery) ++TotalStaggerCount;
+	bAwaitingStaggerRecovery=true;
 	return false;
+}
+
+bool UReditusEnemyPhaseComponent::NotifyStaggerRecoveryComplete()
+{
+	if (!bAwaitingStaggerRecovery || IsOwnerStaggered()) return false;
+	bAwaitingStaggerRecovery=false;
+	// Exactly one stagger-triggered phase per completed stagger, including reapplied buffs.
+	return DoesNextPhaseMatchStagger() && EnterNextPhase();
 }
 
 bool UReditusEnemyPhaseComponent::NotifyHPChanged(
@@ -183,11 +208,21 @@ bool UReditusEnemyPhaseComponent::NotifyHPChanged(
 bool UReditusEnemyPhaseComponent::NotifyTurnStarted(
 	int32 TurnNumber)
 {
+	if (!bInitialized && GetOwner()) InitializeFromOwner();
+	if (TurnNumber<=CurrentTurnNumber) return false;
+
+	// Refresh damage/stagger triggers before this turn's AI chooses an action.
+	bool bChanged = ObserveCombatState();
 	CurrentTurnNumber = TurnNumber;
+	bChanged |= EvaluateTurnPhases();
+	UpdateSpecialSkillCountdown();
+	return bChanged;
+}
 
-	bool bChanged = false;
-
-	while (DoesNextPhaseMatchTurn(TurnNumber))
+bool UReditusEnemyPhaseComponent::EvaluateTurnPhases()
+{
+	bool bChanged=false;
+	while (CurrentTurnNumber>0 && DoesNextPhaseMatchTurn(CurrentTurnNumber))
 	{
 		if (!EnterNextPhase())
 		{

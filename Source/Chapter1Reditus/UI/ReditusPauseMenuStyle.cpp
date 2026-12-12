@@ -3,6 +3,8 @@
 #include "ReditusPartyCardSizing.h"
 #include "ReditusPartyDestroyControl.h"
 #include "ReditusPartyRosterView.h"
+#include "ReditusCorePreview.h"
+#include "ReditusInventoryNavigationRules.h"
 #include "ReditusPausePromptArt.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
@@ -23,12 +25,81 @@
 #include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "Engine/Texture2D.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
+#include "Layout/WidgetPath.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/UnrealType.h"
 
+void UReditusPauseMenuStyle::MoveInventorySelection(UUserWidget* Inventory,int32 Direction)
+{
+    if (!IsValid(Inventory) || Inventory->GetClass()->GetFName()!=TEXT("BP_ItemDetails_C")) return;
+    auto* Array=FindFProperty<FArrayProperty>(Inventory->GetClass(),TEXT("itemUIs"));
+    auto* Inner=Array ? CastField<FObjectPropertyBase>(Array->Inner) : nullptr;
+    auto* Index=FindFProperty<FIntProperty>(Inventory->GetClass(),TEXT("selectedItemIndex"));
+    auto* Highlight=FindFProperty<FObjectPropertyBase>(Inventory->GetClass(),TEXT("highlightedItem"));
+    if (!Inner || !Index || !Highlight) return;
+    FScriptArrayHelper Rows(Array,Array->ContainerPtrToValuePtr<void>(Inventory));
+    TArray<bool> Visible;
+    for (int32 I=0; I<Rows.Num(); ++I)
+    {
+        auto* Row=Cast<UWidget>(Inner->GetObjectPropertyValue(Rows.GetRawPtr(I)));
+        Visible.Add(IsValid(Row) && Row->GetVisibility()!=ESlateVisibility::Collapsed && Row->GetVisibility()!=ESlateVisibility::Hidden);
+    }
+    const int32 Next=ReditusInventoryNavigation::Move(Visible,Index->GetPropertyValue_InContainer(Inventory),Direction);
+    if (Next==INDEX_NONE) return;
+    Index->SetPropertyValue_InContainer(Inventory,Next);
+    const FName Event=IsValid(Highlight->GetObjectPropertyValue_InContainer(Inventory)) ? TEXT("ChangeHighlightedItem") : TEXT("HighlightSelectedItem");
+    if (auto* Function=Inventory->FindFunction(Event)) Inventory->ProcessEvent(Function,nullptr);
+    auto* Row=Cast<UWidget>(Inner->GetObjectPropertyValue(Rows.GetRawPtr(Next)));
+    if (auto* List=Cast<UScrollBox>(Inventory->WidgetTree ? Inventory->WidgetTree->FindWidget(TEXT("ItemList")) : nullptr))
+        List->ScrollWidgetIntoView(Row,false,EDescendantScrollDestination::IntoView);
+}
+
 namespace ReditusPauseMenuStylePrivate
 {
+    // Wheel movement uses the same bounded selection as keyboard/controller input.
+    // Scope the interception to the actual inventory scroll box under the pointer.
+    class FInventoryWheelInput : public IInputProcessor
+    {
+    public:
+        TSet<TWeakObjectPtr<UUserWidget>> Views;
+        virtual void Tick(float,FSlateApplication&,TSharedRef<ICursor>) override
+        {
+            for (auto It=Views.CreateIterator();It;++It)
+                if (!It->IsValid()) It.RemoveCurrent();
+        }
+        virtual bool HandleMouseWheelOrGestureEvent(FSlateApplication& App,const FPointerEvent& Wheel,const FPointerEvent*) override
+        {
+            if (Views.Num()==0 || FMath::IsNearlyZero(Wheel.GetWheelDelta())) return false;
+            const auto Path=App.LocateWindowUnderMouse(Wheel.GetScreenSpacePosition(),App.GetInteractiveTopLevelWindows());
+            for (const auto& Weak:Views)
+            {
+                auto* View=Weak.Get();
+                auto* List=View && View->WidgetTree ? Cast<UScrollBox>(View->WidgetTree->FindWidget(TEXT("ItemList"))) : nullptr;
+                const auto Widget=List ? List->GetCachedWidget() : TSharedPtr<SWidget>();
+                if (!Widget.IsValid() || !Path.ContainsWidget(Widget.ToSharedRef())) continue;
+                const int32 Steps=FMath::Clamp(FMath::RoundToInt(FMath::Abs(Wheel.GetWheelDelta())),1,8);
+                for (int32 I=0;I<Steps;++I) UReditusPauseMenuStyle::MoveInventorySelection(View,Wheel.GetWheelDelta()>0.f ? -1 : 1);
+                return true;
+            }
+            return false;
+        }
+    };
+    TSharedPtr<FInventoryWheelInput> InventoryWheelInput;
+
+    void WatchInventoryWheel(UUserWidget* View)
+    {
+        if (View->GetClass()->GetFName()!=TEXT("BP_ItemDetails_C") || !FSlateApplication::IsInitialized()) return;
+        if (!InventoryWheelInput.IsValid())
+        {
+            InventoryWheelInput=MakeShared<FInventoryWheelInput>();
+            FSlateApplication::Get().RegisterInputPreProcessor(InventoryWheelInput);
+        }
+        InventoryWheelInput->Views.Add(View);
+    }
+
     constexpr float MapOpacity = 0.80f;
     constexpr float PanelOpacity = 0.79f;
     const FLinearColor Ivory(0.96f, 0.92f, 0.83f);
@@ -436,6 +507,8 @@ namespace ReditusPauseMenuStylePrivate
         if (PauseViews.Contains(Key)) return;
         PauseViews.Add(Key);
         ApplyAppearance(View);
+        ReditusCorePreview::WatchInventory(View);
+        WatchInventoryWheel(View);
 
         // Construct events can author brushes again as rows enter the Slate layout.
         PendingStyles.Add(Key);
@@ -804,6 +877,7 @@ void UReditusPauseMenuStyle::StylePauseChild(UUserWidget* Scope, UUserWidget* Vi
     using namespace ReditusPauseMenuStylePrivate;
     if (!PauseViews.Contains(TWeakObjectPtr<UUserWidget>(Scope))) return;
     StyleView(View);
+    ReditusCorePreview::WatchTargetPicker(Scope, View);
     if (IsValid(View) && View->GetClass()->GetFName() == TEXT("BP_PartyUI_C")) LayoutPauseParty(View);
 }
 

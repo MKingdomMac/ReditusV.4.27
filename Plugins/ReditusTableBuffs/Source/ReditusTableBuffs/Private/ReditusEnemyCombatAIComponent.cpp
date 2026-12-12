@@ -274,6 +274,8 @@ const uint8* UReditusEnemyCombatAIComponent::FindEnemyDefinition() const
 
 const FReditusEnemyAIProfile* UReditusEnemyCombatAIComponent::FindProfile() const
 {
+    if (!PhaseAIProfileID.IsNone() && IsValid(ProfileTable) && ProfileTable->GetRowStruct()==FReditusEnemyAIProfile::StaticStruct())
+        if (const auto* Phase=ProfileTable->FindRow<FReditusEnemyAIProfile>(PhaseAIProfileID,TEXT("Enemy phase AI profile"),false)) return Phase;
     const AActor* Enemy = GetOwner();
     if (!IsValid(Enemy)) return nullptr;
     const uint8* RowData = FindEnemyDefinition();
@@ -309,6 +311,17 @@ const FReditusEnemyAIProfile* UReditusEnemyCombatAIComponent::FindProfile() cons
     const FName ProfileID = ProfileIDProperty->GetPropertyValue_InContainer(RowData);
     return ProfileID.IsNone() ? nullptr : ProfileTable->FindRow<FReditusEnemyAIProfile>(
         ProfileID, TEXT("Enemy definition AI profile"), false);
+}
+
+void UReditusEnemyCombatAIComponent::SetPhaseAIProfile(FName ProfileID)
+{
+    if (!ProfileID.IsNone() && (!IsValid(ProfileTable) || ProfileTable->GetRowStruct()!=FReditusEnemyAIProfile::StaticStruct() ||
+        !ProfileTable->FindRow<FReditusEnemyAIProfile>(ProfileID,TEXT("Enemy phase AI profile"),false)))
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Enemy phase AI profile %s was not found; preserving the current profile."),*ProfileID.ToString());
+        return;
+    }
+    PhaseAIProfileID=ProfileID;
 }
 
 int32 UReditusEnemyCombatAIComponent::ResolveEnemyAmpForAction(bool bRegularAttack, FName SkillID, TSubclassOf<AActor> SkillClass) const
@@ -424,6 +437,16 @@ float UReditusEnemyCombatAIComponent::FilterEnemySkillIDWeight(AActor* Enemy, FN
 
     bool bMatchedRule = false;
     return Component->GetRuleAdjustedWeight(Component->FindProfile(), SkillID, nullptr, OriginalWeight, bMatchedRule);
+}
+
+float UReditusEnemyCombatAIComponent::FilterEnemyPhaseSkillWeight(AActor* Enemy, FName SkillID,
+    TSubclassOf<AActor> SkillClass, float OriginalWeight)
+{
+    if (!IsValid(Enemy) || OriginalWeight <= 0.f) return OriginalWeight;
+    const auto* Component = Enemy->FindComponentByClass<UReditusEnemyCombatAIComponent>();
+    if (!Component) return OriginalWeight;
+    bool bMatchedRule = false;
+    return Component->GetRuleAdjustedWeight(Component->FindProfile(), SkillID, SkillClass.Get(), OriginalWeight, bMatchedRule);
 }
 
 bool UReditusEnemyCombatAIComponent::TryChooseProfiledClassSkill(AActor* Enemy)

@@ -8,11 +8,13 @@
 #include "TileMapEdMode.h"
 #include "EditorModeRegistry.h"
 #include "EditorModeManager.h"
+#include "ReditusLandscapeTiles.h"
 
 #define LOCTEXT_NAMESPACE "FTileMapEditorModule"
 
 void FTileMapEditorModule::StartupModule()
 {
+    ReditusLandscapeTiles::Startup();
 	FTileMapEditorStyle::Initialize();
 	FTileMapEditorStyle::ReloadTextures();
 
@@ -46,6 +48,7 @@ void FTileMapEditorModule::StartupModule()
 
 void FTileMapEditorModule::ShutdownModule()
 {
+    ReditusLandscapeTiles::Shutdown();
 	FEditorModeRegistry::Get().UnregisterMode(
 		FTileMapEdMode::EM_TileMapEdModeId
 	);

@@ -5,6 +5,8 @@
 #include "Data/ReditusEnemyDefinition.h"
 #include "ReditusEnemyPhaseComponent.generated.h"
 
+class UParticleSystemComponent;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(
 	FReditusEnemyPhaseChangedSignature,
 	int32, NewPhaseIndex,
@@ -19,6 +21,23 @@ class CHAPTER1REDITUS_API UReditusEnemyPhaseComponent : public UActorComponent
 public:
 
 	UReditusEnemyPhaseComponent();
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction) override;
+	/** Class-based enemies author the same phase entries here; table rows supply their own entries. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase")
+	TArray<FReditusEnemyPhase> Phases;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase") bool bObserveCombat = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Notification", meta=(ClampMin="1", ClampMax="15")) float NotificationSeconds = 4.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Notification") bool bPlayNotificationSound = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Notification") TSoftObjectPtr<USoundBase> DefaultNotificationSound;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Charge") TSoftObjectPtr<UParticleSystem> DefaultChargeParticle;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Charge") FVector ChargeParticleOffset = FVector(0.f,0.f,40.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|Enemy Phase|Charge", meta=(ClampMin="0.01")) float ChargeParticleScale = 1.f;
+	UPROPERTY(BlueprintReadOnly, Transient, Category="Reditus|Enemy Phase|Notification") FText LastNotification;
+	UPROPERTY(BlueprintReadOnly, Transient, Category="Reditus|Enemy Phase|Charge") int32 SpecialSkillTurnsRemaining = 0;
+	UFUNCTION(BlueprintCallable, Category="Reditus|Enemy Phase") void InitializeFromOwner();
+	bool HasSkillOverride() const { return bSkillOverride; }
 
 	UPROPERTY(BlueprintAssignable, Category = "Reditus|Enemy Phase")
 	FReditusEnemyPhaseChangedSignature OnPhaseChanged;
@@ -51,6 +70,14 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Reditus|Enemy Phase")
 	bool NotifyEnemyStaggered();
+	/** Called automatically only after BOTH the stagger flag and buff have cleared. */
+	UFUNCTION(BlueprintCallable, Category="Reditus|Enemy Phase") bool NotifyStaggerRecoveryComplete();
+	UFUNCTION(BlueprintPure, Category="Reditus|Enemy Phase|Charge") bool IsSpecialSkillReady() const;
+	/** Selection does not consume a charge. The action dispatcher calls this once execution begins. */
+	UFUNCTION(BlueprintCallable, Category="Reditus|Enemy Phase|Charge") bool NotifyActionExecuting(FName SkillID, TSubclassOf<AActor> SkillClass);
+	bool GetReadySpecialSkill(FReditusEnemySkillEntry& Skill) const;
+	void PrepareSpecialSkillSelection();
+	UFUNCTION(BlueprintCallable, Category="Reditus|Enemy Phase|Charge") void CancelSpecialSkill();
 
 	UFUNCTION(BlueprintCallable, Category = "Reditus|Enemy Phase")
 	bool NotifyHPChanged(
@@ -80,6 +107,27 @@ public:
 	) const;
 
 private:
+	bool bInitialized = false;
+	bool bSkillOverride = false;
+	bool bWasStaggered = false;
+	bool bAwaitingStaggerRecovery = false;
+	int32 SpecialSkillDueTurn = INDEX_NONE;
+	UPROPERTY(Transient) FReditusEnemySkillEntry PendingSpecialSkill;
+	UPROPERTY(Transient) TArray<FReditusEnemySkillEntry> LegacySkillsBeforeSpecial;
+	bool bSpecialSelectionPrepared = false;
+	void RestoreSpecialSkillSelection();
+	UPROPERTY(Transient) UParticleSystemComponent* ChargeEffect = nullptr;
+	TWeakObjectPtr<UObject> LastStaggerBuff;
+	int32 LastObservedCycle = INDEX_NONE;
+	void ApplyRuntimePhase(const FReditusEnemyPhase& Phase);
+	bool ObserveCombatState();
+	void SetPhaseAIProfile(FName ProfileID);
+	bool IsOwnerStaggered() const;
+	bool EvaluateTurnPhases();
+	void BeginPhasePresentation(const FReditusEnemyPhase& Phase);
+	void UpdateSpecialSkillCountdown();
+	void Announce(FText Message, USoundBase* Sound = nullptr);
+	FString EnemyDisplayName() const;
 
 	UPROPERTY()
 	TArray<FReditusEnemyPhase> PhaseDefinitions;

@@ -1,5 +1,6 @@
 #include "ReditusPartyRosterView.h"
 #include "ReditusPartyCardSizing.h"
+#include "../Overworld/ReditusDefenseEncounter.h"
 
 #include "Blueprint/UserWidget.h"
 #include "Containers/Ticker.h"
@@ -218,6 +219,7 @@ bool UReditusPartyRosterView::CanAddActiveCharacter(UObject* Controller, FName C
 
 bool UReditusPartyRosterView::CanEnterBattleFromReserve(AActor* BattleController, FName CharacterID)
 {
+    if (UReditusDefenseLibrary::HasEncounterRoster(BattleController)) return false;
     using namespace ReditusPartyRosterViewPrivate;
     auto* Player = ObjectValue(BattleController, TEXT("jRPGPlayerController"));
     auto* Outgoing = Cast<AActor>(ObjectValue(BattleController, TEXT("Unit To Destroy")));

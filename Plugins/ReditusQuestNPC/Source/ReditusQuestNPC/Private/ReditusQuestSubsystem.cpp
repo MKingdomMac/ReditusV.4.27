@@ -117,7 +117,8 @@ bool UReditusQuestSubsystem::Prepare(FDataTableRowHandle Quest)
 {
     FString Error; TSet<FString> Visiting;
     if (EnsureDefinition(Quest, Error, Visiting)) return true;
-    UE_LOG(LogReditusQuests, Warning, TEXT("%s"), *Error); return false;
+    UE_LOG(LogReditusQuests, Warning, TEXT("%s [Quest: %s:%s]"), *Error,
+        *GetPathNameSafe(Quest.DataTable), *Quest.RowName.ToString()); return false;
 }
 
 bool UReditusQuestSubsystem::StartInternal(FDataTableRowHandle Quest, bool IgnorePrerequisites)

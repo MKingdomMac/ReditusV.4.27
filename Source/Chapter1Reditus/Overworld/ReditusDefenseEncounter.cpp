@@ -1,0 +1,585 @@
+#include "ReditusDefenseEncounter.h"
+#include "ReditusOverworldEncounterComponent.h"
+#include "../UI/ReditusPartyRosterView.h"
+#include "AIController.h"
+#include "BrainComponent.h"
+#include "Components/ActorComponent.h"
+#include "Components/InputComponent.h"
+#include "Components/SceneComponent.h"
+#include "Engine/DataTable.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PawnMovementComponent.h"
+#include "TimerManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
+
+namespace
+{
+    TArray<FName> Names(const UObject* Object,FName Field)
+    {
+        TArray<FName> Out;
+        const auto* P=IsValid(Object) ? FindFProperty<FArrayProperty>(Object->GetClass(),Field) : nullptr;
+        const auto* Inner=P ? CastField<FNameProperty>(P->Inner) : nullptr;
+        if (!Inner) return Out;
+        FScriptArrayHelper A(P,P->ContainerPtrToValuePtr<void>(Object));
+        for (int32 I=0;I<A.Num();++I) Out.Add(Inner->GetPropertyValue(A.GetRawPtr(I)));
+        return Out;
+    }
+    UObject* ObjectValue(const UObject* Object,FName Field)
+    {
+        const auto* P=IsValid(Object) ? FindFProperty<FObjectPropertyBase>(Object->GetClass(),Field) : nullptr;
+        return P ? P->GetObjectPropertyValue_InContainer(Object) : nullptr;
+    }
+    bool Flag(const UObject* Object,FName Field)
+    {
+        const auto* P=IsValid(Object) ? FindFProperty<FBoolProperty>(Object->GetClass(),Field) : nullptr;
+        return P && P->GetPropertyValue_InContainer(Object);
+    }
+    FProperty* Field(const UStruct* Struct,const TCHAR* Stem)
+    {
+        FString Wanted(Stem);Wanted.ReplaceInline(TEXT(" "),TEXT(""));
+        for (TFieldIterator<FProperty> It(Struct);It;++It)
+        {
+            FString N=It->GetName();N.ReplaceInline(TEXT(" "),TEXT(""));
+            if (N.Equals(Wanted,ESearchCase::IgnoreCase) || N.StartsWith(Wanted+TEXT("_"),ESearchCase::IgnoreCase)) return *It;
+        }
+        return nullptr;
+    }
+    UDataTable* Members()
+    { return LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_PartyMembers.DT_PartyMembers")); }
+    UClass* ExploreClass(FName ID)
+    {
+        auto* Table=Members();const auto* Row=Table ? Table->GetRowMap().FindRef(ID) : nullptr;
+        if (!Row) return nullptr;
+        auto* P=Field(Table->GetRowStruct(),TEXT("ExploreCharacter"));
+        if (auto* Soft=CastField<FSoftClassProperty>(P)) return Cast<UClass>(Soft->GetPropertyValue_InContainer(Row).LoadSynchronous());
+        if (auto* Class=CastField<FClassProperty>(P)) return Cast<UClass>(Class->GetObjectPropertyValue_InContainer(Row));
+        return nullptr;
+    }
+    void Call(UObject* Object,FName FunctionName)
+    {
+        if (auto* Function=IsValid(Object) ? Object->FindFunction(FunctionName) : nullptr)
+        { FStructOnScope Args(Function);Object->ProcessEvent(Function,Args.GetStructMemory()); }
+    }
+    int32 DataIndex(FScriptMapHelper& Data,const FNameProperty* Key,FName ID)
+    {
+        for (int32 I=0;I<Data.GetMaxIndex();++I) if (Data.IsValidIndex(I) && Key->GetPropertyValue(Data.GetKeyPtr(I))==ID) return I;
+        return INDEX_NONE;
+    }
+    // Fixed squads may contain authored guest units which have never joined the roster.
+    // Provision only their runtime stat record, then remove it on encounter cleanup.
+    bool SeedGuest(APlayerController* Player,FName ID)
+    {
+        auto* P=FindFProperty<FMapProperty>(Player->GetClass(),TEXT("PlayerUnitDataID"));
+        auto* Key=P ? CastField<FNameProperty>(P->KeyProp) : nullptr;
+        auto* Value=P ? CastField<FStructProperty>(P->ValueProp) : nullptr;
+        if (!Key || !Value) return false;
+        FScriptMapHelper Data(P,P->ContainerPtrToValuePtr<void>(Player));
+        if (DataIndex(Data,Key,ID)!=INDEX_NONE) return false;
+        FStructOnScope Row(Value->Struct);
+        auto* Table=Members();const auto* Definition=Table ? Table->GetRowMap().FindRef(ID) : nullptr;
+        auto* Stats=Table ? CastField<FStructProperty>(Field(Table->GetRowStruct(),TEXT("FirstLevelStats"))) : nullptr;
+        if (Definition && Stats)
+        {
+            const void* Initial=Stats->ContainerPtrToValuePtr<void>(Definition);
+            for (const auto& Pair:{TPair<const TCHAR*,const TCHAR*>(TEXT("currentHP"),TEXT("maxHP")),TPair<const TCHAR*,const TCHAR*>(TEXT("curentMP"),TEXT("maxMP"))})
+            {
+                auto* Target=CastField<FIntProperty>(Field(Value->Struct,Pair.Key));
+                auto* Source=CastField<FIntProperty>(Field(Stats->Struct,Pair.Value));
+                if (Target && Source) Target->SetPropertyValue_InContainer(Row.GetStructMemory(),Source->GetPropertyValue_InContainer(Initial));
+            }
+        }
+        Data.AddPair(&ID,Row.GetStructMemory());
+        return true;
+    }
+}
+
+void UReditusDefenseDraft::Initialize(const TArray<FName>& Reserves,const TArray<FName>& Active,int32 Maximum)
+{
+    Squads.Empty();Squads.SetNum(3);Eligible.Empty();MaximumSquadSize=FMath::Max(1,Maximum);
+    for (FName ID:Reserves) if (!ID.IsNone() && !Active.Contains(ID)) Eligible.AddUnique(ID);
+}
+bool UReditusDefenseDraft::Assign(FName Unit,int32 SquadIndex)
+{
+    if (!Squads.IsValidIndex(SquadIndex) || !Eligible.Contains(Unit) || Squads[SquadIndex].Units.Num()>=MaximumSquadSize) return false;
+    for (const auto& Squad:Squads) if (Squad.Units.Contains(Unit)) return false;
+    Squads[SquadIndex].Units.Add(Unit);return true;
+}
+bool UReditusDefenseDraft::Remove(FName Unit)
+{
+    bool Removed=false;for (auto& Squad:Squads) Removed=Squad.Units.Remove(Unit)>0 || Removed;return Removed;
+}
+bool UReditusDefenseDraft::Validate(FText& Reason) const
+{
+    if (AdditionalUnitsNeeded()>0)
+    {
+        Reason=FText::Format(NSLOCTEXT("ReditusDefense","Shortage","You need {0} more eligible reserve unit(s) to field three squads."),FText::AsNumber(AdditionalUnitsNeeded()));return false;
+    }
+    if (Squads.Num()!=3) { Reason=NSLOCTEXT("ReditusDefense","ThreeSquads","Exactly three squads are required.");return false; }
+    TSet<FName> Used;
+    for (const auto& Squad:Squads)
+    {
+        if (!Squad.Units.Num() || Squad.Units.Num()>MaximumSquadSize)
+        { Reason=NSLOCTEXT("ReditusDefense","SquadSize","Assign at least one unit to each squad, within the maximum size.");return false; }
+        for (FName ID:Squad.Units)
+        {
+            if (!Eligible.Contains(ID) || Used.Contains(ID))
+            { Reason=NSLOCTEXT("ReditusDefense","Duplicate","Each eligible reserve unit can be assigned once. Active party units cannot be drafted.");return false; }
+            Used.Add(ID);
+        }
+    }
+    Reason=FText::GetEmpty();return true;
+}
+
+AReditusDefenseEncounter::AReditusDefenseEncounter()
+{
+    PrimaryActorTick.bCanEverTick=true;
+    RootComponent=CreateDefaultSubobject<USceneComponent>(TEXT("DefenseOrigin"));
+    FixedSquads.SetNum(3);Routes.SetNum(3);
+    for (int32 I=0;I<3;++I) FixedSquads[I].StartTransform.SetLocation(FVector(0,(I-1)*500.f,0));
+}
+void AReditusDefenseEncounter::BeginPlay()
+{
+    Super::BeginPlay();
+    if (AutoStart) GetWorldTimerManager().SetTimer(AutoStartTimer,FTimerDelegate::CreateWeakLambda(this,[this]
+    {
+        if (State!=EReditusDefenseState::Unstarted) { GetWorldTimerManager().ClearTimer(AutoStartTimer);return; }
+        auto* PC=UGameplayStatics::GetPlayerController(this,0);
+        if (PC && PC->GetPawn() && !Flag(PC,TEXT("isInputBlocked"))) RequestStart(PC);
+    }),0.5f,true);
+}
+AReditusDefenseEncounter* AReditusDefenseEncounter::FindFor(const UObject* Context)
+{
+    auto* World=IsValid(Context) ? Context->GetWorld() : nullptr;
+    if (!World) return nullptr;
+    for (TActorIterator<AReditusDefenseEncounter> It(World);It;++It)
+        if (It->HasLocalRoster()) return *It;
+    return nullptr;
+}
+bool AReditusDefenseEncounter::HasLocalRoster() const
+{ return State==EReditusDefenseState::Running || RestorePending; }
+bool AReditusDefenseEncounter::Exploring() const
+{
+    const auto* P=IsValid(Player) ? FindFProperty<FByteProperty>(Player->GetClass(),TEXT("gameState")) : nullptr;
+    return Player && (!P || (P->Enum && P->GetPropertyValue_InContainer(Player)==P->Enum->GetValueByNameString(TEXT("NewEnumerator0"))));
+}
+bool AReditusDefenseEncounter::RequestStart(APlayerController* InPlayer)
+{
+    if (State!=EReditusDefenseState::Unstarted) return false;
+    Player=InPlayer ? InPlayer : UGameplayStatics::GetPlayerController(this,0);
+    if (!Player || !Exploring()) { Status=NSLOCTEXT("ReditusDefense","ExploreFirst","Start the defense while exploring the map.");return false; }
+    if (auto* Other=FindFor(Player)) if (Other!=this) { Status=NSLOCTEXT("ReditusDefense","AlreadyRunning","Another defense encounter is already running.");return false; }
+    OriginalCursor=Player->bShowMouseCursor;
+    MaximumSquadSize=FMath::Clamp(MaximumSquadSize,1,4);
+    if (SetupMode==EReditusDefenseSetupMode::FixedSquads) return StartDefense();
+    HoldRoutes();
+    Draft=NewObject<UReditusDefenseDraft>(this);
+    Draft->Initialize(UReditusPartyRosterView::GetReserveCharacterIDs(Player),Names(Player,TEXT("ActivePartyCharacterIDs")),MaximumSquadSize);
+    if (FixedSquads.Num()==3) for (int32 I=0;I<3;++I) Draft->Squads[I].StartTransform=FixedSquads[I].StartTransform;
+    State=EReditusDefenseState::Setup;Draft->Validate(Status);
+    Screen=CreateWidget<UReditusDefenseWidget>(Player);
+    if (Screen)
+    {
+        Screen->Encounter=this;Screen->AddToViewport(500);
+        FInputModeUIOnly Mode;Mode.SetWidgetToFocus(Screen->TakeWidget());Player->SetInputMode(Mode);Player->bShowMouseCursor=true;
+    }
+    return true;
+}
+bool AReditusDefenseEncounter::CanStart(FText& Reason) const
+{
+    if (!Player || (State!=EReditusDefenseState::Unstarted && State!=EReditusDefenseState::Setup)) return false;
+    const auto* Squads=&FixedSquads;
+    if (SetupMode==EReditusDefenseSetupMode::ReserveDraft)
+    {
+        if (!Draft || !Draft->Validate(Reason)) return false;
+        Squads=&Draft->Squads;
+        const auto EligibleNow=UReditusPartyRosterView::GetReserveCharacterIDs(Player);
+        for (const auto& Squad:*Squads) for (FName ID:Squad.Units) if (!EligibleNow.Contains(ID))
+        { Reason=NSLOCTEXT("ReditusDefense","RosterChanged","The reserve roster changed. Cancel setup and draft again.");return false; }
+    }
+    if (Squads->Num()!=3) { Reason=NSLOCTEXT("ReditusDefense","ThreeSquads","Exactly three squads are required.");return false; }
+    TSet<FName> Used;
+    for (const auto& Squad:*Squads)
+    {
+        if (!Squad.Units.Num() || Squad.Units.Num()>FMath::Max(1,MaximumSquadSize))
+        { Reason=NSLOCTEXT("ReditusDefense","SquadSize","Assign at least one unit to each squad, within the maximum size.");return false; }
+        for (FName ID:Squad.Units)
+        {
+            auto* Class=ExploreClass(ID);
+            if (Used.Contains(ID) || !Class || !Class->IsChildOf(APawn::StaticClass()))
+            { Reason=FText::Format(NSLOCTEXT("ReditusDefense","InvalidUnit","{0} is duplicated or has no valid exploration pawn in DT_PartyMembers."),FText::FromName(ID));return false; }
+            Used.Add(ID);
+        }
+    }
+    if (!IsValid(Objective) || Routes.Num()!=3)
+    { Reason=NSLOCTEXT("ReditusDefense","NeedObjective","Assign an objective and exactly three routes.");return false; }
+    TSet<AActor*> Seen;
+    for (const auto& Route:Routes)
+    {
+        if (!Route.Attackers.Num() || Route.AdvanceSpeed<=0)
+        { Reason=NSLOCTEXT("ReditusDefense","NeedAttackers","Assign at least one attacker and a positive advance speed to each route.");return false; }
+        for (auto* Point:Route.Waypoints) if (!IsValid(Point))
+        { Reason=NSLOCTEXT("ReditusDefense","InvalidWaypoint","Replace missing route waypoints before starting.");return false; }
+        for (auto* Enemy:Route.Attackers)
+        {
+            if (!IsValid(Enemy) || Seen.Contains(Enemy) || Enemy==Objective)
+            { Reason=NSLOCTEXT("ReditusDefense","InvalidAttacker","Each route needs valid, unique attackers.");return false; }
+            Seen.Add(Enemy);
+        }
+    }
+    Reason=FText::GetEmpty();return true;
+}
+bool AReditusDefenseEncounter::SpawnSquads(FText& Error)
+{
+    SquadPawns.SetNumZeroed(3);
+    for (int32 I=0;I<3;++I)
+    {
+        const auto& Squad=Assignments[I];
+        const FTransform Start=Squad.StartTransform*GetActorTransform();
+        for (int32 J=0;J<Squad.Units.Num();++J)
+        {
+            const FName ID=Squad.Units[J];
+            if (SeedGuest(Player,ID)) TemporaryUnitData.Add(ID);
+            FTransform Position=Start;Position.AddToTranslation(Start.GetRotation().RotateVector(FVector(-J*85.f,J%2*65.f,0)));
+            auto* Pawn=GetWorld()->SpawnActorDeferred<APawn>(ExploreClass(ID),Position,this,nullptr,ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+            if (!Pawn) { Error=FText::Format(NSLOCTEXT("ReditusDefense","SpawnFailed","Could not spawn {0}. The defense was not started."),FText::FromName(ID));return false; }
+            Pawn->AutoPossessPlayer=EAutoReceiveInput::Disabled;Pawn->AutoPossessAI=EAutoPossessAI::Disabled;
+            if (auto* IDField=FindFProperty<FNameProperty>(Pawn->GetClass(),TEXT("CharacterID"))) IDField->SetPropertyValue_InContainer(Pawn,ID);
+            Pawn->FinishSpawning(Position);
+            Pawn->SetActorEnableCollision(false);
+            if (auto* Character=Cast<ACharacter>(Pawn)) Character->GetCharacterMovement()->DisableMovement();
+            if (J==0) SquadPawns[I]=Pawn;
+            else { MemberPawns.Add(Pawn);MemberSquads.Add(I); }
+        }
+    }
+    return true;
+}
+bool AReditusDefenseEncounter::StartDefense()
+{
+    if (!CanStart(Status)) { if (Screen) Screen->Refresh();return false; }
+    Assignments=SetupMode==EReditusDefenseSetupMode::FixedSquads ? FixedSquads : Draft->Squads;
+    OriginalPawn=Player->GetPawn();OriginalTransform=OriginalPawn ? OriginalPawn->GetActorTransform() : FTransform::Identity;
+    OriginalPawnHidden=OriginalPawn && OriginalPawn->IsHidden();OriginalPawnCollision=OriginalPawn && OriginalPawn->GetActorEnableCollision();
+    // Keep every normal party pawn and its display state; do not rebuild either roster.
+    for (TActorIterator<APawn> It(GetWorld());It;++It)
+        if (*It==OriginalPawn || It->GetClass()->GetName().Contains(TEXT("Character")))
+        {
+            if (*It!=OriginalPawn && !Names(Player,TEXT("ActivePartyCharacterIDs")).Contains(
+                FindFProperty<FNameProperty>(It->GetClass(),TEXT("CharacterID")) ? FindFProperty<FNameProperty>(It->GetClass(),TEXT("CharacterID"))->GetPropertyValue_InContainer(*It) : NAME_None)) continue;
+            OriginalFollowers.Add(*It);FollowerWasHidden.Add(It->IsHidden());FollowerHadCollision.Add(It->GetActorEnableCollision());
+        }
+    if (!SpawnSquads(Status)) { RestorePlayer();return false; }
+    for (const auto& Pawn:OriginalFollowers) if (Pawn.IsValid())
+    {
+        Pawn->SetActorHiddenInGame(true);Pawn->SetActorEnableCollision(false);
+        if (auto* Character=Cast<ACharacter>(Pawn.Get())) Character->GetCharacterMovement()->DisableMovement();
+    }
+    if (!Attackers.Num()) HoldRoutes();
+    for (auto& Entry:Attackers) if (auto* Enemy=Entry.Actor.Get())
+    {
+        Enemy->SetActorEnableCollision(Entry.Collision);
+        if (auto* Contact=Enemy->FindComponentByClass<UReditusOverworldEncounterComponent>()) Contact->AutoStartRearEncounter=Entry.RearAutoStart;
+    }
+    State=EReditusDefenseState::Running;SelectedSquad=INDEX_NONE;
+    CloseScreen();Player->SetInputMode(FInputModeGameOnly());Player->bShowMouseCursor=OriginalCursor;
+    EnableInput(Player);
+    if (InputComponent)
+    {
+        Player->PopInputComponent(InputComponent);InputComponent->Priority=1000;
+        InputComponent->BindKey(EKeys::One,IE_Pressed,this,&AReditusDefenseEncounter::SelectFirst);
+        InputComponent->BindKey(EKeys::Two,IE_Pressed,this,&AReditusDefenseEncounter::SelectSecond);
+        InputComponent->BindKey(EKeys::Three,IE_Pressed,this,&AReditusDefenseEncounter::SelectThird);
+        InputComponent->BindKey(EKeys::Tab,IE_Pressed,this,&AReditusDefenseEncounter::IgnorePartySwitch);
+    }
+    SwitchSquad(0);UpdateInput();
+    Status=NSLOCTEXT("ReditusDefense","Defend","Defend the objective on all three routes.");
+    if (ShowSquadControls) { Screen=CreateWidget<UReditusDefenseWidget>(Player);if (Screen) { Screen->Encounter=this;Screen->AddToViewport(100); } }
+    OnDefenseStarted.Broadcast();return true;
+}
+void AReditusDefenseEncounter::AdoptPawn(APawn* Pawn)
+{
+    if (!IsValid(Player) || !IsValid(Pawn)) return;
+    const bool Changed=Player->GetPawn()!=Pawn || ObjectValue(Player,TEXT("exploreCharacter"))!=Pawn;
+    for (TFieldIterator<FObjectPropertyBase> It(Player->GetClass());It;++It)
+    {
+        UObject* Existing=It->GetObjectPropertyValue_InContainer(Player);
+        UObject* Replacement=nullptr;
+        if (It->GetFName()==TEXT("exploreCharacter") && Pawn->IsA(It->PropertyClass)) Replacement=Pawn;
+        else if (auto* OldComponent=Cast<UActorComponent>(Existing))
+        {
+            if (OldComponent->GetOwner()!=OriginalPawn && !SquadPawns.Contains(Cast<APawn>(OldComponent->GetOwner()))) continue;
+            if (auto* Same=ObjectValue(Pawn,It->GetFName())) Replacement=Same;
+            if (!Replacement) Replacement=Pawn->GetComponentByClass(OldComponent->GetClass());
+        }
+        if (Replacement && Replacement->IsA(It->PropertyClass))
+        {
+            if (!OriginalReferences.Contains(It->GetFName())) OriginalReferences.Add(It->GetFName(),Existing);
+            It->SetObjectPropertyValue_InContainer(Player,Replacement);
+        }
+    }
+    if (Player->GetPawn()!=Pawn) Player->Possess(Pawn);
+    if (Changed && SquadPawns.Contains(Pawn)) Call(Pawn,TEXT("SetAI")); // Authored false default: player controlled.
+    Pawn->SetActorHiddenInGame(false);Pawn->SetActorEnableCollision(true);
+    if (SquadPawns.Contains(Pawn)) if (auto* Character=Cast<ACharacter>(Pawn))
+        if (Character->GetCharacterMovement()->MovementMode==MOVE_None) Character->GetCharacterMovement()->SetDefaultMovementMode();
+}
+bool AReditusDefenseEncounter::SwitchSquad(int32 Index)
+{
+    if (State!=EReditusDefenseState::Running || !Exploring() || BattleAttacker!=INDEX_NONE || !SquadPawns.IsValidIndex(Index) || !IsValid(SquadPawns[Index])) return false;
+    if (SquadPawns.IsValidIndex(SelectedSquad) && SquadPawns[SelectedSquad])
+    {
+        SquadPawns[SelectedSquad]->SetActorEnableCollision(false);
+        if (auto* Character=Cast<ACharacter>(SquadPawns[SelectedSquad])) Character->GetCharacterMovement()->DisableMovement();
+    }
+    SelectedSquad=Index;AdoptPawn(SquadPawns[Index]);OnSquadChanged.Broadcast(Index);return true;
+}
+void AReditusDefenseEncounter::UpdateInput()
+{
+    if (!Player || !InputComponent) return;
+    const bool Need=State==EReditusDefenseState::Running && Exploring() && BattleAttacker==INDEX_NONE;
+    if (Need && !InputPushed) Player->PushInputComponent(InputComponent);
+    else if (!Need && InputPushed) Player->PopInputComponent(InputComponent);
+    InputPushed=Need;
+}
+void AReditusDefenseEncounter::Tick(float Delta)
+{
+    Super::Tick(Delta);UpdateInput();
+    if (RestorePending && Exploring()) { RestorePlayer();return; }
+    if (State!=EReditusDefenseState::Running) return;
+    if (!IsValid(Objective)) { FailDefense(INDEX_NONE,nullptr);return; }
+    const bool OnMap=Exploring() && BattleAttacker==INDEX_NONE;
+    // The existing battle return can recreate the normal party pawn. Park that
+    // replacement while local squads remain active, then restore it on cleanup.
+    if (OnMap && Player && IsValid(Player->GetPawn()) && !SquadPawns.Contains(Player->GetPawn()))
+    {
+        OriginalPawn=Player->GetPawn();
+        OriginalPawn->SetActorHiddenInGame(true);OriginalPawn->SetActorEnableCollision(false);
+        if (auto* Character=Cast<ACharacter>(OriginalPawn)) Character->GetCharacterMovement()->DisableMovement();
+    }
+    for (auto* Pawn:SquadPawns) if (IsValid(Pawn))
+    {
+        Pawn->SetActorHiddenInGame(!OnMap);
+        if (!OnMap) { Pawn->SetActorEnableCollision(false);if (auto* Character=Cast<ACharacter>(Pawn)) Character->GetCharacterMovement()->DisableMovement(); }
+    }
+    if (OnMap && SquadPawns.IsValidIndex(SelectedSquad)) AdoptPawn(SquadPawns[SelectedSquad]);
+    for (int32 I=0;I<MemberPawns.Num();++I)
+    {
+        auto* Member=MemberPawns[I];auto* Leader=SquadPawns.IsValidIndex(MemberSquads[I]) ? SquadPawns[MemberSquads[I]] : nullptr;
+        if (!IsValid(Member) || !IsValid(Leader)) continue;
+        Member->SetActorHiddenInGame(!OnMap);
+        const FVector Offset=FVector(-80.f*(1+I%3),I%2 ? 55.f : -55.f,0);
+        Member->SetActorLocation(FMath::VInterpTo(Member->GetActorLocation(),Leader->GetActorLocation()+Offset,Delta,6.f));
+    }
+    for (int32 I=0;I<Attackers.Num();++I)
+    {
+        auto& Entry=Attackers[I];if (Entry.Defeated || I==BattleAttacker) continue;
+        auto* Enemy=Entry.Actor.Get();
+        if (!Enemy) { Entry.Defeated=true;continue; }
+        if (Flag(Enemy,TEXT("isStartingBattle"))) { BeginAttackerBattle(Enemy);continue; }
+        if (FVector::DistSquared2D(Enemy->GetActorLocation(),Objective->GetActorLocation())<=FMath::Square(ObjectiveReachRadius))
+        { FailDefense(Entry.Route,Enemy);break; }
+        const auto& Route=Routes[Entry.Route];
+        float Travel=FMath::Max(0.f,Delta)*Route.AdvanceSpeed;
+        while (Travel>0 && State==EReditusDefenseState::Running)
+        {
+            const bool Final=Entry.NextWaypoint>=Route.Waypoints.Num();
+            const auto* Point=Final ? Objective : Route.Waypoints[Entry.NextWaypoint];
+            if (!IsValid(Point)) { FailDefense(Entry.Route,Enemy);break; }
+            FVector Target=Point->GetActorLocation();Target.Z=Enemy->GetActorLocation().Z;
+            const FVector Offset=Target-Enemy->GetActorLocation();const float Distance=Offset.Size2D();
+            const float Radius=Final ? ObjectiveReachRadius : WaypointReachRadius;
+            if (Distance<=Radius)
+            {
+                if (Final) { FailDefense(Entry.Route,Enemy);break; }
+                ++Entry.NextWaypoint;continue;
+            }
+            const float Step=FMath::Min(Travel,Distance-Radius+0.01f);
+            const FVector Direction=Offset.GetSafeNormal2D();
+            const FVector From=Enemy->GetActorLocation(),To=From+Direction*Step;
+            FVector Goal=Objective->GetActorLocation();Goal.Z=From.Z;
+            if (FVector::DistSquared(FMath::ClosestPointOnSegment(Goal,From,To),Goal)<=FMath::Square(ObjectiveReachRadius))
+            { Enemy->SetActorLocation(FMath::ClosestPointOnSegment(Goal,From,To),false);FailDefense(Entry.Route,Enemy);break; }
+            Enemy->SetActorLocation(To,false);
+            if (auto* Pawn=Cast<APawn>(Enemy)) if (Pawn->GetMovementComponent()) Pawn->GetMovementComponent()->Velocity=Direction*Route.AdvanceSpeed;
+            Travel-=Step;
+            if (Step<=0) break;
+        }
+    }
+    FinishIfClear();
+}
+bool AReditusDefenseEncounter::BeginAttackerBattle(AActor* Attacker)
+{
+    if (State!=EReditusDefenseState::Running || BattleAttacker!=INDEX_NONE) return false;
+    const int32 Index=Attackers.IndexOfByPredicate([Attacker](const FAttacker& A) { return A.Actor.Get()==Attacker && !A.Defeated; });
+    if (Index==INDEX_NONE) return false;
+    auto* Battle=Cast<AActor>(ObjectValue(Attacker,TEXT("battle")));
+    auto* Event=Battle ? FindFProperty<FMulticastDelegateProperty>(Battle->GetClass(),TEXT("OnBattleOver")) : nullptr;
+    if (!Event) return false;
+    BattleActor=Battle;BattleAttacker=Index;
+    FScriptDelegate Delegate;Delegate.BindUFunction(this,GET_FUNCTION_NAME_CHECKED(AReditusDefenseEncounter,BattleEnded));
+    Event->AddDelegate(Delegate,Battle);
+    return true;
+}
+void AReditusDefenseEncounter::BattleEnded(uint8 Result)
+{
+    const int32 Index=BattleAttacker;BattleAttacker=INDEX_NONE;
+    if (BattleActor)
+    {
+        if (auto* Event=FindFProperty<FMulticastDelegateProperty>(BattleActor->GetClass(),TEXT("OnBattleOver")))
+        { FScriptDelegate Delegate;Delegate.BindUFunction(this,GET_FUNCTION_NAME_CHECKED(AReditusDefenseEncounter,BattleEnded));Event->RemoveDelegate(Delegate,BattleActor); }
+    }
+    BattleActor=nullptr;
+    if (State!=EReditusDefenseState::Running || !Attackers.IsValidIndex(Index)) return;
+    // Authored E_BattleResult: NewEnumerator0 = Victory. Other outcomes lose this defense.
+    auto* Enum=LoadObject<UEnum>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/E_BattleResult.E_BattleResult"));
+    if (Enum && Result==Enum->GetValueByNameString(TEXT("NewEnumerator0")))
+    { Attackers[Index].Defeated=true;FinishIfClear(); }
+    else FailDefense(Attackers[Index].Route,Attackers[Index].Actor.Get());
+}
+void AReditusDefenseEncounter::MarkAttackerDefeated(AActor* Enemy)
+{
+    if (State!=EReditusDefenseState::Running || !Enemy) return;
+    for (auto& Entry:Attackers) if (Entry.Actor.Get()==Enemy) { Entry.Defeated=true;Enemy->SetActorHiddenInGame(true);Enemy->SetActorEnableCollision(false); }
+    FinishIfClear();
+}
+void AReditusDefenseEncounter::FinishIfClear()
+{
+    if (State!=EReditusDefenseState::Running || !Attackers.Num() || BattleAttacker!=INDEX_NONE) return;
+    for (const auto& Enemy:Attackers) if (!Enemy.Defeated) return;
+    State=EReditusDefenseState::Succeeded;Status=NSLOCTEXT("ReditusDefense","Success","All three routes defended.");
+    StopRoutes();RestorePending=true;OnDefenseSucceeded.Broadcast();
+}
+void AReditusDefenseEncounter::FailDefense(int32 RouteIndex,AActor* Enemy)
+{
+    if (State!=EReditusDefenseState::Running) return;
+    State=EReditusDefenseState::Failed;
+    Status=FText::Format(NSLOCTEXT("ReditusDefense","Failed","Defense failed: an attacker broke through route {0}, or its squad was defeated."),FText::AsNumber(RouteIndex+1));
+    StopRoutes();RestorePending=true;OnDefenseFailed.Broadcast(RouteIndex,Enemy);
+    if (BattleAttacker!=INDEX_NONE && BattleActor) Call(BattleActor,TEXT("Flee"));
+}
+void AReditusDefenseEncounter::StopRoutes()
+{
+    for (auto& Enemy:Attackers) if (auto* Pawn=Cast<APawn>(Enemy.Actor.Get()))
+    {
+        if (auto* Move=Pawn->GetMovementComponent()) Move->StopMovementImmediately();
+        Pawn->SetActorEnableCollision(false);
+        if (auto* Contact=Pawn->FindComponentByClass<UReditusOverworldEncounterComponent>()) Contact->AutoStartRearEncounter=false;
+        // Defeated/failed defense attackers stay stopped; normal ambient NPCs were never changed.
+    }
+}
+void AReditusDefenseEncounter::HoldRoutes()
+{
+    if (Attackers.Num()) return;
+    for (int32 I=0;I<Routes.Num();++I) for (auto* Enemy:Routes[I].Attackers)
+    {
+        if (!IsValid(Enemy) || Attackers.ContainsByPredicate([Enemy](const FAttacker& A) { return A.Actor.Get()==Enemy; })) continue;
+        FAttacker Entry;Entry.Actor=Enemy;Entry.Route=I;Entry.Collision=Enemy->GetActorEnableCollision();
+        if (auto* Character=Cast<ACharacter>(Enemy))
+        {
+            auto* Move=Character->GetCharacterMovement();Entry.HadMovement=true;Entry.MovementMode=Move->MovementMode;Entry.CustomMovementMode=Move->CustomMovementMode;
+            Move->DisableMovement();
+        }
+        if (auto* Contact=Enemy->FindComponentByClass<UReditusOverworldEncounterComponent>())
+        { Entry.HadRear=true;Entry.RearAutoStart=Contact->AutoStartRearEncounter;Contact->AutoStartRearEncounter=false; }
+        Enemy->SetActorEnableCollision(false);
+        if (auto* Pawn=Cast<APawn>(Enemy)) if (auto* AI=Cast<AAIController>(Pawn->GetController()))
+        { AI->StopMovement();if (auto* Brain=AI->GetBrainComponent()) { Entry.BrainWasRunning=Brain->IsRunning();Brain->StopLogic(TEXT("Defense setup holds routes until launch")); } }
+        Attackers.Add(Entry);
+    }
+}
+void AReditusDefenseEncounter::ReleaseHeldRoutes()
+{
+    for (const auto& Entry:Attackers) if (auto* Enemy=Entry.Actor.Get())
+    {
+        Enemy->SetActorEnableCollision(Entry.Collision);
+        if (Entry.HadMovement) if (auto* Character=Cast<ACharacter>(Enemy)) Character->GetCharacterMovement()->SetMovementMode(EMovementMode(Entry.MovementMode),Entry.CustomMovementMode);
+        if (Entry.HadRear) if (auto* Contact=Enemy->FindComponentByClass<UReditusOverworldEncounterComponent>()) Contact->AutoStartRearEncounter=Entry.RearAutoStart;
+        if (Entry.BrainWasRunning) if (auto* Pawn=Cast<APawn>(Enemy)) if (auto* AI=Cast<AAIController>(Pawn->GetController())) if (auto* Brain=AI->GetBrainComponent()) Brain->RestartLogic();
+    }
+    Attackers.Empty();
+}
+void AReditusDefenseEncounter::CloseScreen()
+{ if (Screen) { Screen->RemoveFromParent();Screen=nullptr; } }
+void AReditusDefenseEncounter::CancelSetup()
+{
+    if (State!=EReditusDefenseState::Setup) return;
+    CloseScreen();Draft=nullptr;State=EReditusDefenseState::Unstarted;Status=FText::GetEmpty();
+    ReleaseHeldRoutes();
+    if (Player) { Player->SetInputMode(FInputModeGameOnly());Player->bShowMouseCursor=OriginalCursor; }
+}
+void AReditusDefenseEncounter::RestorePlayer()
+{
+    RestorePending=false;
+    if (Player && InputComponent) Player->PopInputComponent(InputComponent);InputPushed=false;
+    if (IsValid(Player))
+    {
+        for (const auto& Pair:OriginalReferences) if (Pair.Value.IsValid()) if (auto* P=FindFProperty<FObjectPropertyBase>(Player->GetClass(),Pair.Key))
+            P->SetObjectPropertyValue_InContainer(Player,Pair.Value.Get());
+        if (!IsValid(OriginalPawn))
+        {
+            if (SquadPawns.Contains(Player->GetPawn()))
+            {
+                Player->UnPossess();
+                if (GetWorld() && !GetWorld()->bIsTearingDown) Call(Player,TEXT("SetExploreCharacter"));
+            }
+            if (IsValid(Player->GetPawn()) && !SquadPawns.Contains(Player->GetPawn())) OriginalPawn=Player->GetPawn();
+        }
+        if (IsValid(OriginalPawn))
+        {
+            OriginalPawn->SetActorTransform(OriginalTransform);OriginalPawn->SetActorHiddenInGame(OriginalPawnHidden);OriginalPawn->SetActorEnableCollision(OriginalPawnCollision);
+            Player->Possess(OriginalPawn);
+            AdoptPawn(OriginalPawn);
+            if (auto* Character=Cast<ACharacter>(OriginalPawn)) Character->GetCharacterMovement()->SetDefaultMovementMode();
+        }
+        for (int32 I=0;I<OriginalFollowers.Num();++I) if (OriginalFollowers[I].IsValid())
+        {
+            OriginalFollowers[I]->SetActorHiddenInGame(FollowerWasHidden[I]);OriginalFollowers[I]->SetActorEnableCollision(FollowerHadCollision[I]);
+            if (auto* Character=Cast<ACharacter>(OriginalFollowers[I].Get())) Character->GetCharacterMovement()->SetDefaultMovementMode();
+        }
+        auto* P=FindFProperty<FMapProperty>(Player->GetClass(),TEXT("PlayerUnitDataID"));auto* Key=P ? CastField<FNameProperty>(P->KeyProp) : nullptr;
+        if (Key)
+        {
+            FScriptMapHelper Data(P,P->ContainerPtrToValuePtr<void>(Player));
+            for (FName ID:TemporaryUnitData) { const int32 I=DataIndex(Data,Key,ID);if (I!=INDEX_NONE) Data.RemoveAt(I); }
+        }
+        Player->bShowMouseCursor=OriginalCursor;Player->SetInputMode(FInputModeGameOnly());
+    }
+    for (auto* Pawn:MemberPawns) if (IsValid(Pawn)) Pawn->Destroy();
+    for (auto* Pawn:SquadPawns) if (IsValid(Pawn)) Pawn->Destroy();
+    SquadPawns.Empty();MemberPawns.Empty();MemberSquads.Empty();TemporaryUnitData.Empty();OriginalReferences.Empty();
+    OriginalFollowers.Empty();FollowerWasHidden.Empty();FollowerHadCollision.Empty();
+    if (Screen && (State==EReditusDefenseState::Succeeded || State==EReditusDefenseState::Failed))
+    {
+        Screen->Refresh();FTimerHandle NoticeTimer;
+        GetWorldTimerManager().SetTimer(NoticeTimer,FTimerDelegate::CreateWeakLambda(this,[this] { CloseScreen(); }),6.f,false);
+    }
+    else CloseScreen();
+}
+void AReditusDefenseEncounter::EndPlay(const EEndPlayReason::Type Reason)
+{
+    GetWorldTimerManager().ClearAllTimersForObject(this);
+    if (State==EReditusDefenseState::Setup) CancelSetup();
+    if (SquadPawns.Num() || RestorePending) RestorePlayer();
+    CloseScreen();
+    Super::EndPlay(Reason);
+}
+TArray<FName> AReditusDefenseEncounter::GetSquadUnits(int32 Index) const
+{
+    const auto& Squads=State==EReditusDefenseState::Setup && Draft ? Draft->Squads : Assignments;
+    return Squads.IsValidIndex(Index) ? Squads[Index].Units : TArray<FName>();
+}
+int32 AReditusDefenseEncounter::GetRemainingAttackers(int32 Route) const
+{ int32 Count=0;for (const auto& Enemy:Attackers) if (Enemy.Route==Route && !Enemy.Defeated) ++Count;return Count; }
+TArray<FName> UReditusDefenseLibrary::GetBattlePartyIDs(UObject* Controller)
+{
+    if (auto* Defense=AReditusDefenseEncounter::FindFor(Controller))
+        if (Controller==Defense->GetDefensePlayer()) return Defense->GetSquadUnits(Defense->SelectedSquad);
+    return Names(Controller,TEXT("ActivePartyCharacterIDs"));
+}
+bool UReditusDefenseLibrary::HasEncounterRoster(UObject* Context)
+{ return AReditusDefenseEncounter::FindFor(Context)!=nullptr; }

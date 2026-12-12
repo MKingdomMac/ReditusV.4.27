@@ -8,6 +8,9 @@ public class TileMapEditor : ModuleRules
     {
         PCHUsage =
             ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+        // UE4.27 has no public brush registration API. Wrap its existing brush
+        // instances; native Landscape tools and transactions still own editing.
+        PrivateIncludePaths.Add(System.IO.Path.Combine(EngineDirectory, "Source/Editor/LandscapeEditor/Private"));
 
         PublicDependencyModuleNames.AddRange(
             new string[]
@@ -31,7 +34,12 @@ public class TileMapEditor : ModuleRules
                 "AssetRegistry",
                 "AssetTools",
                 "RawMesh",
-                "ProceduralMeshComponent"
+                "ProceduralMeshComponent",
+                "Landscape",
+                "LandscapeEditor",
+                "LandscapeEditorUtilities",
+                "Foliage",
+                "EditorStyle"
             }
         );
     }

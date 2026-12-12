@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -330,6 +331,25 @@ namespace ReditusQuestRuntime
                     ? (unsigned(I + 1) < D->Stages.size() ? I + 1 : -1) : StageIndex(*D, S.Next));
             }
             return Result;
+        }
+        // Scripted story beats use a named Custom objective. Inventory and confirmed
+        // enemy defeats retain their own authoritative reporting paths.
+        bool SetStoryCounter(const std::string& Key, const std::string& TaskId, int Amount, bool Absolute)
+        {
+            auto I = Records.find(Key); const auto* D = FindDefinition(Key);
+            if (I == Records.end() || !D || (I->second.Status != State::Active && I->second.Status != State::Ready)) return false;
+            auto& R = I->second;
+            const auto& S = D->Stages[unsigned(StageIndex(*D, R.StageId))];
+            for (const auto& T : S.Tasks)
+                if (T.Id == TaskId && T.Type == Kind::Custom)
+                {
+                    const auto Requested = Absolute ? std::int64_t(Amount) : std::int64_t(Count(R, S, T)) + Amount;
+                    const int Value = int(std::max<std::int64_t>(0, std::min<std::int64_t>(Requested, T.Required)));
+                    if (Value == Count(R, S, T)) return false;
+                    R.Counts[Counter(S.Id, T.Id)] = Value; ReachedObjective(R, S, T);
+                    Evaluate(*D, R); Mark(Key); return true;
+                }
+            return false;
         }
         bool SetInventory(const std::string& Key, const std::string& TaskId, int Amount)
         {

@@ -10,6 +10,10 @@ public class Chapter1ReditusEditorTarget : TargetRules
 		Type = TargetType.Editor;
 		DefaultBuildSettings = BuildSettingsVersion.V2;
 
+		// Keep VS builds and Live Coding on the same translation units. Switching
+		// to unity during a patch can reload unrelated native class initializers.
+		bUseUnityBuild = false;
+
 		ExtraModuleNames.AddRange( new string[] { "Chapter1Reditus" } );
 	}
 }

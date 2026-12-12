@@ -225,6 +225,9 @@ class REDITUSTABLEBUFFS_API UReditusEnemyCombatAIComponent : public UActorCompon
     GENERATED_BODY()
 
 public:
+    /** Runtime phase override; the authored class/table profile remains the fallback. */
+    UPROPERTY(BlueprintReadOnly, Transient, Category="Enemy AI|Phases") FName PhaseAIProfileID = NAME_None;
+    UFUNCTION(BlueprintCallable, Category="Enemy AI|Phases") void SetPhaseAIProfile(FName ProfileID);
     UReditusEnemyCombatAIComponent();
 
     /** Optional class-specific profile. Takes priority over the enemy definition's AI Profile ID. */
@@ -264,6 +267,9 @@ public:
     /** Filters the existing ID-based selector's candidates before its affordability check and roll. */
     UFUNCTION(BlueprintPure, Category="Reditus|Enemy AI")
     static float FilterEnemySkillIDWeight(AActor* Enemy, FName SkillID, float OriginalWeight);
+    /** The shared phase pool can contain both table IDs and legacy classes. */
+    UFUNCTION(BlueprintPure, Category="Reditus|Enemy AI")
+    static float FilterEnemyPhaseSkillWeight(AActor* Enemy, FName SkillID, TSubclassOf<AActor> SkillClass, float OriginalWeight);
 
     /** Read by the ATB component when a regular attack or skill is submitted. */
     UFUNCTION(BlueprintPure, Category="Reditus|Enemy AI")
