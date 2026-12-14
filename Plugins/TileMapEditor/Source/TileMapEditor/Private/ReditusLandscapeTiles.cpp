@@ -6,9 +6,16 @@
 #include "EditorModeManager.h"
 #include "EditorModes.h"
 #include "EditorStyleSet.h"
+#include "Engine/Engine.h"
+#include "Engine/Texture2D.h"
+#include "EngineUtils.h"
+#include "LandscapeComponent.h"
 #include "LandscapeEdMode.h"
 #include "LandscapeEditorObject.h"
 #include "LandscapeInfo.h"
+#include "LandscapeLayerInfoObject.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Misc/ConfigCacheIni.h"
 #include "ToolMenus.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -32,8 +39,80 @@ namespace ReditusLandscapeTiles
     static int32 TileQuads=8;
     static FDelegateHandle Ticker;
     static FDelegateHandle MenuCallback;
+    static FDelegateHandle MapOpened;
+    static FDelegateHandle PreSaveWorld;
+    static bool RefreshOpenedMap = true;
     static const TCHAR* Section=TEXT("Reditus.LandscapeTiles");
+    static const FString TileWeightmapPrefix(TEXT("SquareTileWeightmap_"));
     static TSet<const FLandscapeBrush*> Wrapped;
+
+    static bool UsesTileWeightmap(const FLandscapeToolTarget& Target)
+    {
+        const auto* Layer = Target.LayerInfo.Get();
+        const auto* Info = Target.LandscapeInfo.Get();
+        const auto* Proxy = Info ? Info->GetLandscapeProxy() : nullptr;
+        UMaterialInterface* Material = Proxy ? Proxy->GetLandscapeMaterial() : nullptr;
+        UTexture* Texture = nullptr;
+        return Layer && Layer->bNoWeightBlend && Material && Material->GetTextureParameterValue(
+            FMaterialParameterInfo(FName(*(TileWeightmapPrefix + Layer->LayerName.ToString()))), Texture);
+    }
+
+    // Landscape can place a layer at a different texture index on each component.
+    // Bind the existing weightmap under the parameter used by the tile material.
+    // Landscape owns the texture contents and the LayerMask_<name> channel mask.
+    static void SyncTileWeightmaps(UWorld* World)
+    {
+        if (!World || World->WorldType != EWorldType::Editor || !GEngine) return;
+
+        TMap<UMaterial*, TArray<FMaterialParameterInfo>> ParametersByMaterial;
+        for (TActorIterator<ALandscapeProxy> It(World); It; ++It)
+        {
+            for (ULandscapeComponent* Component : It->LandscapeComponents)
+            {
+                if (!Component) continue;
+
+                const auto& Allocations = Component->GetWeightmapLayerAllocations();
+                const auto& Weightmaps = Component->GetWeightmapTextures();
+                for (UMaterialInstanceConstant* Instance : Component->MaterialInstances)
+                {
+                    UMaterial* Material = Instance ? Instance->GetMaterial() : nullptr;
+                    if (!Material) continue;
+
+                    auto* Parameters = ParametersByMaterial.Find(Material);
+                    if (!Parameters)
+                    {
+                        TArray<FMaterialParameterInfo> Names;
+                        TArray<FGuid> Guids;
+                        Material->GetAllTextureParameterInfo(Names, Guids);
+                        Names.RemoveAll([](const FMaterialParameterInfo& Parameter)
+                        {
+                            return Parameter.Association != GlobalParameter ||
+                                !Parameter.Name.ToString().StartsWith(TileWeightmapPrefix);
+                        });
+                        Parameters = &ParametersByMaterial.Add(Material, MoveTemp(Names));
+                    }
+
+                    for (const FMaterialParameterInfo& Parameter : *Parameters)
+                    {
+                        const FName LayerName(*Parameter.Name.ToString().Mid(TileWeightmapPrefix.Len()));
+                        const auto* Allocation = Allocations.FindByPredicate([LayerName](const FWeightmapLayerAllocationInfo& Entry)
+                        {
+                            return Entry.LayerInfo && Entry.LayerInfo->LayerName == LayerName;
+                        });
+                        UTexture* Texture = Allocation && Weightmaps.IsValidIndex(Allocation->WeightmapTextureIndex)
+                            ? Weightmaps[Allocation->WeightmapTextureIndex] : GEngine->WeightMapPlaceholderTexture;
+                        UTexture* Current = nullptr;
+                        Instance->GetTextureParameterValue(Parameter, Current);
+                        if (Texture && Current != Texture)
+                        {
+                            Instance->SetTextureParameterValueEditorOnly(Parameter, Texture);
+                            Component->MarkPackageDirty();
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     static FIntPoint Cell(FVector2D Position,int32 Size)
     { return FIntPoint(FMath::FloorToInt(Position.X/Size),FMath::FloorToInt(Position.Y/Size)); }
@@ -73,6 +152,27 @@ namespace ReditusLandscapeTiles
         FLandscapeBrush* Original;
         FVector2D Mouse=FVector2D::ZeroVector,Previous=FVector2D::ZeroVector;
         bool WasSquare=false;
+        struct FPaintSettings
+        {
+            TWeakObjectPtr<ULandscapeEditorObject> Settings;
+            float Strength;
+            float Target;
+            bool UseTarget;
+        };
+        TOptional<FPaintSettings> SavedPaintSettings;
+
+        void RestorePaintSettings()
+        {
+            if (!SavedPaintSettings.IsSet()) return;
+            if (auto* Settings = SavedPaintSettings->Settings.Get())
+            {
+                Settings->ToolStrength = SavedPaintSettings->Strength;
+                Settings->WeightTargetValue = SavedPaintSettings->Target;
+                Settings->bUseWeightTargetValue = SavedPaintSettings->UseTarget;
+            }
+            SavedPaintSettings.Reset();
+        }
+
         bool Square() const
         {
             return Enabled && Mode->CurrentTool && FName(Mode->CurrentTool->GetToolName())==TEXT("Paint")
@@ -80,7 +180,7 @@ namespace ReditusLandscapeTiles
         }
     public:
         FTileBrush(FEdModeLandscape* InMode,FLandscapeBrush* InOriginal):Mode(InMode),Original(InOriginal) { Wrapped.Add(this); }
-        virtual ~FTileBrush() override { Wrapped.Remove(this);delete Original; }
+        virtual ~FTileBrush() override { RestorePaintSettings();Wrapped.Remove(this);delete Original; }
         void Unwrap()
         {
             for (auto& Set:Mode->LandscapeBrushSets) for (auto*& Brush:Set.Brushes) if (Brush==this) Brush=Original;
@@ -93,11 +193,24 @@ namespace ReditusLandscapeTiles
         virtual UMaterialInterface* GetBrushMaterial() override { return Square() ? nullptr : Original->GetBrushMaterial(); }
         virtual TOptional<bool> InputKey(FEditorViewportClient* C,FViewport* V,FKey K,EInputEvent E) override { return Original->InputKey(C,V,K,E); }
         virtual void EnterBrush() override { Original->EnterBrush(); }
-        virtual void LeaveBrush() override { Original->LeaveBrush();WasSquare=false; }
+        virtual void LeaveBrush() override { RestorePaintSettings();Original->LeaveBrush();WasSquare=false; }
         virtual void MouseMove(float X,float Y) override { Mouse=FVector2D(X,Y);Original->MouseMove(X,Y); }
         virtual void BeginStroke(float X,float Y,FLandscapeTool* Tool) override
-        { Previous=Mouse=FVector2D(X,Y);Original->BeginStroke(X,Y,Tool); }
-        virtual void EndStroke() override { Original->EndStroke(); }
+        {
+            Previous=Mouse=FVector2D(X,Y);
+            Original->BeginStroke(X,Y,Tool);
+            if (Square() && UsesTileWeightmap(Mode->CurrentToolTarget))
+            {
+                auto* Settings = Mode->UISettings;
+                SavedPaintSettings = FPaintSettings{Settings, Settings->ToolStrength,
+                    Settings->WeightTargetValue, Settings->bUseWeightTargetValue};
+            }
+        }
+        virtual void EndStroke() override
+        {
+            RestorePaintSettings();
+            Original->EndStroke();
+        }
         virtual void Tick(FEditorViewportClient* C,float Delta) override
         {
             const bool Active=Square();
@@ -126,7 +239,11 @@ namespace ReditusLandscapeTiles
         }
         virtual FLandscapeBrushData ApplyBrush(const TArray<FLandscapeToolInteractorPosition>& Positions) override
         {
-            if (!Square()) return Original->ApplyBrush(Positions);
+            if (!Square())
+            {
+                RestorePaintSettings();
+                return Original->ApplyBrush(Positions);
+            }
             auto* Info=Mode->CurrentToolTarget.LandscapeInfo.Get();
             int32 X1,Y1,X2,Y2;
             if (!Info || !Info->GetLandscapeExtent(X1,Y1,X2,Y2)) return FLandscapeBrushData();
@@ -134,6 +251,14 @@ namespace ReditusLandscapeTiles
             for (const auto& P:Positions) { AddSegment(Cells,Previous,P.Position,TileQuads);Previous=P.Position; }
             if (!Positions.Num()) Cells.Add(Cell(Mouse,TileQuads));
             auto Data=Mask(Cells,TileQuads,FIntRect(X1,Y1,X2+1,Y2+1));
+            if (Data && SavedPaintSettings.IsSet() && Positions.Num())
+            {
+                // Native Paint reads these settings after ApplyBrush returns.
+                // Use its target value to stamp solid cells and erase with Shift.
+                Mode->UISettings->ToolStrength = 1.f;
+                Mode->UISettings->bUseWeightTargetValue = true;
+                Mode->UISettings->WeightTargetValue = Positions.Last().bModifierPressed ? 0.f : 1.f;
+            }
             if (Data && Mode->UISettings->bUseSelectedRegion && Info->SelectedRegion.Num())
             {
                 const FIntRect Bounds=Data.GetBounds();
@@ -150,7 +275,13 @@ namespace ReditusLandscapeTiles
 
     static bool Install(float)
     {
-        if (auto* Mode=static_cast<FEdModeLandscape*>(GLevelEditorModeTools().GetActiveMode(FBuiltinEditorModes::EM_Landscape)))
+        auto* Mode=static_cast<FEdModeLandscape*>(GLevelEditorModeTools().GetActiveMode(FBuiltinEditorModes::EM_Landscape));
+        if (GEditor && !GEditor->PlayWorld && (Mode || RefreshOpenedMap))
+        {
+            SyncTileWeightmaps(GEditor->GetEditorWorldContext().World());
+            RefreshOpenedMap = false;
+        }
+        if (Mode)
             for (auto& Set:Mode->LandscapeBrushSets) if (Set.BrushSetName==TEXT("BrushSet_Circle"))
                 for (auto*& Brush:Set.Brushes) if (Brush && !Wrapped.Contains(Brush))
                 {
@@ -195,11 +326,15 @@ namespace ReditusLandscapeTiles
         GConfig->GetInt(Section,TEXT("TileQuads"),TileQuads,GEditorPerProjectIni);TileQuads=FMath::Clamp(TileQuads,1,256);
         Ticker=FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&Install),0.1f);
         MenuCallback=UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateStatic(&RegisterMenu));
+        MapOpened = FEditorDelegates::OnMapOpened.AddLambda([](const FString&, bool) { RefreshOpenedMap = true; });
+        PreSaveWorld = FEditorDelegates::PreSaveWorld.AddLambda([](uint32, UWorld* World) { SyncTileWeightmaps(World); });
     }
     void Shutdown()
     {
         Enabled=false;
         FTicker::GetCoreTicker().RemoveTicker(Ticker);
+        FEditorDelegates::OnMapOpened.Remove(MapOpened);
+        FEditorDelegates::PreSaveWorld.Remove(PreSaveWorld);
         UToolMenus::UnRegisterStartupCallback(MenuCallback);
         UToolMenus::UnregisterOwner(TEXT("ReditusLandscapeTiles"));
         const auto Existing=Wrapped.Array();

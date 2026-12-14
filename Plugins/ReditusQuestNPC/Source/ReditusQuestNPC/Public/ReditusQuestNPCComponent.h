@@ -57,6 +57,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest NPC", meta=(RowType="ReditusQuestNPCDefinition"))
     FDataTableRowHandle DefinitionRow;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest NPC", meta=(ToolTip="Disable when a level event or sequence calls Interact With Player to open this NPC's quest dialogue."))
+    bool BindToOwnerInteraction = true;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest NPC", meta=(DisplayName="Fallback Definition", EditCondition="!bHasDefinitionRow", EditConditionHides, ToolTip="Used only when Definition Row is empty. A selected DT_QuestNPCs row is the source of settings."))
     FReditusQuestNPCDefinition InlineDefinition;
 
@@ -123,6 +126,7 @@ private:
     UFUNCTION() void HandleNPCRemoved(FName NPCID);
     UFUNCTION() void DestroyRememberedNPC();
     UFUNCTION() void SubmitPendingNPCBattle();
+    void CheckDepartureQuest();
     bool ApplyPersistentRemoval();
     bool ValidatePersistentID();
 

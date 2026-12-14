@@ -1,5 +1,6 @@
 #include "ReditusBattleHUDPresenterComponent.h"
 #include "ReditusBattleHUDWidget.h"
+#include "ReditusTutorialPrivate.h"
 #include "ReditusBattleHUDPolicy.h"
 #include "ReditusBattleHUDInputPolicy.h"
 #if __has_include("../ATB/ReditusATBComponent.h")
@@ -1737,6 +1738,15 @@ bool UReditusBattleHUDPresenterComponent::SubmitATBListAction(AActor* Unit,FName
     auto* ATB=RunningATB(Controller);
     if (!ATB || !IsValid(Unit) || TargetUnits.Num()==0) return false;
 
+    const bool bGuidingHack = IsValid(HUD) && HUD->IsCampHackGuideActive();
+    if (bGuidingHack && Command==EReditusHUDCommand::Items &&
+        TargetUnits.ContainsByPredicate([this](AActor* Target) { return !PartyUnits.Contains(Target); }))
+    {
+        ClearATBListTargeting();
+        RestoreATBListCommands(Unit);
+        return false;
+    }
+
     FReditusATBAction Action;
     Action.Unit=Unit;
     Action.ActionID=ID;
@@ -1752,6 +1762,14 @@ bool UReditusBattleHUDPresenterComponent::SubmitATBListAction(AActor* Unit,FName
         UE_LOG(LogReditusBattleHUD,Warning,TEXT("ATB rejected %s for %s before queueing"),
             *Action.ActionID.ToString(),*GetNameSafe(Unit));
         return false;
+    }
+
+    if (bGuidingHack && Command==EReditusHUDCommand::Hack)
+    {
+        APlayerController* LocalController = nullptr;
+        if (auto* Lessons = ReditusMovementPrompt::FindSubsystem(Controller, LocalController))
+            Lessons->RecordTutorialCompletion(*Controller->GetWorld(), EReditusTutorialLesson::Hack);
+        HUD->SetCampHackGuide(false);
     }
 
     ClearATBListTargeting();
@@ -2538,6 +2556,24 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     }
     UObject* Battle=ObjectValue(Controller,TEXT("currentBattle"));
     if (bRouteLegacyCommands) TrackLegacyEncounter(Cast<AActor>(Battle));
+    bool bGuideCampHack = false;
+#if REDITUS_HUD_HAS_ATB
+    UWorld* World = Controller->GetWorld();
+    if (World && World->GetMapName().EndsWith(TEXT("RediitCamp")) && RunningATB(Controller)
+        && ReditusHackTargeting::HasFlag(Player, TEXT("AirloftHackTutorial")))
+    {
+        APlayerController* LocalController = nullptr;
+        auto* Lessons = ReditusMovementPrompt::FindSubsystem(Controller, LocalController);
+        bGuideCampHack = Lessons && !Lessons->HasCompletedLesson(*World, EReditusTutorialLesson::Hack)
+            && Names(Player, TEXT("UnlockedPartyCharacterIDs")).Contains(HackCharacterID)
+            && Actors(Battle, TEXT("enemyUnits")).ContainsByPredicate([this](const AActor* Enemy)
+            {
+                return IsValid(Enemy) && Enemy->GetClass()->GetFName()==TEXT("BP_BucketOfBolts_C")
+                    && ReditusHackTargeting::CanChooseTarget(Enemy, Player);
+            });
+    }
+#endif
+    HUD->SetCampHackGuide(bGuideCampHack);
     // Enemy skill preparation also calls battleUI before any list has opened.
     // Keep the backing root available from HUD creation's first game-world refresh.
     if (bReadLegacyBattle && bRouteLegacyCommands && IsValid(Battle))

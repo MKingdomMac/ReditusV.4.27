@@ -45,6 +45,8 @@ For a map destination, add a **Reach Location** objective and a matching row in 
 - Pick the **Sequence** asset. For a sequence already placed in a level, add a unique **Actor Tag** to that Level Sequence actor and enter the same value in **Placed Actor Tag**. Set the placed actor's playback input settings for the scene. After copying a scene to a new map, check its actor and camera bindings in Sequencer.
 - To show dialogue during the scene, fill in **Dialogue** in the quest scene settings. At the matching Sequencer event key, wire the Director Blueprint event to **Play Quest Scene Dialogue** and the director's **Player** variable to the node's **Player** pin. The plugin pauses for the dialogue and resumes the sequence when it closes.
 - Set **Start Quest On Completion** to start the next quest after the scene finishes. Set **Turn In Quest On Completion** to finish an already-ready quest after the scene. Each field is on the scene entry.
+- To open a different conversation at a later story beat, add a Quest NPC component with its own definition row. Turn off **Bind To Owner Interaction** on that component. Call **Open Quest NPC Dialogue** with the actor from the level event that owns the story beat.
+- For a story deadline with no countdown, enable **Allow Story Failure** on the untimed stage. Route the **Ready to Deliver** dialogue to **Turn In Quest** and the **Active** dialogue to **Fail Quest**. Place the failure event at the story deadline so players can still collect the item on earlier visits.
 
 ## Worked example in RediitCamp
 
@@ -52,6 +54,16 @@ For a map destination, add a **Reach Location** objective and a matching row in 
 2. The introduction completes **Herdsman Blacksmith** and awards **two Hard Armor Suits**. The quest's **On Complete Sequences** entry plays `CraftTutorial`. That entry shows `D_CraftTutorial` and starts **Find A Recipe** at the end.
 3. **Find A Recipe** has **Own Any Recipe** with **Required Count** `1`. Leave **Item Row** empty for this objective. A valid recipe in the inventory makes the quest **Ready to Deliver**. The recipe stays in the player's inventory through the hand-in.
 4. The **Ready to Deliver** branch in `Herdsman1` plays `CraftTutorial2` with `D_CraftTutorial2`. Its **Turn In Quest On Completion** field completes **Find A Recipe**. The forge checks that completed quest before opening the crafting and upgrade menu.
+
+### Pimp Out My Droid
+
+The placed `PimpOutMyDroid` actor uses `DT_QuestNPCs` → `TechEnthusiast` and the `TechEnthusiast` dialogue tree. The tree uses quest conditions for the offer, reminder, hand-in, and invitation. The quest requires and consumes four `DroidSparePart` items and awards 15 gold. After the exchange, the **Reditus Dialogue Particle Effect** targets the tagged mech in camp. **Come fight with us** uses **Reditus NPC Action → Recruit** and the `TechEnthusiastMech` row in `DT_PartyMembers`. It joins the active party when there is room and goes to the reserves when the party is full. Its starting combat setup comes from Hacked Harrier. Edit `TechEnthusiastMech` to tune the droid independently.
+
+### Heremus Rose
+
+In the existing `TheresaDesertRose` cutscene, the common line in `MomentofDecision` starts the quest before the two original replies. The `DesertRose` map adds the `DT_KeyItems` → `DesertRose` row. Holding the rose makes the quest **Ready to Deliver**. The player can keep searching after ordinary visits to camp.
+
+Use the RediitCamp Level Blueprint event **Play Heremus Rose Return** at the later wedding conversation. It opens `HeremusRoseReturn` on Theresa's quest component. **Ready to Deliver** gives the rose to Theresa and awards her ribbon. The **Active** branch records the missed quest after the dialogue. A later scene can check **Completed** or **Failed** to play the appropriate story beat.
 
 ## Duplicate a quest chain
 

@@ -1,8 +1,12 @@
 #include "ReditusQuestDialogueEvents.h"
 #include "ReditusQuestSubsystem.h"
 #include "ReditusQuestNPCComponent.h"
+#include "ReditusQuestPartyFacade.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Particles/ParticleSystem.h"
 
 namespace
 {
@@ -51,6 +55,11 @@ void UReditusQuestActionEvent::RecieveEventTriggered_Implementation(APlayerContr
             System->TurnInDialogueQuest(Quest, ConsideringPlayer);
     }
     else if (Action == EReditusQuestAction::PlayQuestScene) System->PlayQuestLevelSequence(Scene);
+    else if (Action == EReditusQuestAction::FailQuest)
+    {
+        if (!System->FailQuestFromStory(Quest, ConsideringPlayer))
+            UE_LOG(LogTemp, Warning, TEXT("Fail Quest requires an active untimed stage with Allow Story Failure enabled."));
+    }
     // The retired integer AdvanceQuest operation never advances the new system.
 }
 
@@ -94,4 +103,34 @@ bool UReditusQuestStepAppliedCondition::IsConditionMet_Implementation(APlayerCon
     const auto Quest = ResolveQuest(NPCActor, QuestRowOverride);
     return System && !ActionID.IsNone() && System->ReadQuest(Quest, Snapshot)
         && System->WasQuestStepActionApplied(Quest, ActionID) == ExpectedApplied;
+}
+
+bool UReditusQuestPartyMemberCondition::IsConditionMet_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor)
+{
+    return IsValid(ConsideringPlayer) && Character.DataTable && !Character.RowName.IsNone()
+        && Character.DataTable->GetRowMap().Contains(Character.RowName)
+        && ReditusQuestPartyFacade::Owned(ConsideringPlayer, Character.RowName) == RequireOwned;
+}
+
+void UReditusDialogueParticleEvent::RecieveEventTriggered_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor)
+{
+    UWorld* World = IsValid(ConsideringPlayer) ? ConsideringPlayer->GetWorld() : nullptr;
+    if (!World || !Particle) return;
+    AActor* Target = NPCActor;
+    if (!TargetActorTag.IsNone())
+    {
+        Target = nullptr;
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (!It->ActorHasTag(TargetActorTag)) continue;
+            if (Target)
+            {
+                UE_LOG(LogTemp, Warning, TEXT("Dialogue particle tag %s matched multiple actors."), *TargetActorTag.ToString());
+                return;
+            }
+            Target = *It;
+        }
+    }
+    if (IsValid(Target) && Target->GetRootComponent())
+        UGameplayStatics::SpawnEmitterAttached(Particle, Target->GetRootComponent(), NAME_None, RelativeLocation);
 }

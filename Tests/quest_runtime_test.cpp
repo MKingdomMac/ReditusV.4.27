@@ -110,6 +110,24 @@ int main()
     assert(FailedLoad.GetState(Deadline.Key)==State::Failed && FailedLoad.TakeTimeouts().empty());
     assert(Failed.RetryFailed(Deadline.Key));assert(Failed.GetState(Deadline.Key)==State::Active);
     assert(Failed.FindRecord(Deadline.Key)->TimerRemaining==300);assert(!Failed.RetryFailed(Deadline.Key));
+
+    auto ReturnWithoutItem = QuestOf("ReturnWithoutItem", {TaskOf("FindItem", Kind::CollectItem, "Keepsake")});
+    ReturnWithoutItem.Stages[0].AllowStoryFailure = true;
+    Engine StoryOutcome;
+    Add(StoryOutcome, ReturnWithoutItem);
+    assert(StoryOutcome.Start(ReturnWithoutItem.Key));
+    assert(StoryOutcome.SetInventory(ReturnWithoutItem.Key, "FindItem", 1));
+    assert(!StoryOutcome.FailFromStory(ReturnWithoutItem.Key));
+    assert(StoryOutcome.SetInventory(ReturnWithoutItem.Key, "FindItem", 0));
+    assert(StoryOutcome.FailFromStory(ReturnWithoutItem.Key));
+    assert(StoryOutcome.GetState(ReturnWithoutItem.Key) == State::Failed);
+    assert(!StoryOutcome.RetryFailed(ReturnWithoutItem.Key));
+    assert(!StoryOutcome.FailFromStory(ReturnWithoutItem.Key));
+    Engine StoryReloaded;
+    Add(StoryReloaded, ReturnWithoutItem);
+    assert(StoryReloaded.Import({*StoryOutcome.FindRecord(ReturnWithoutItem.Key)}, Error));
+    assert(StoryReloaded.GetState(ReturnWithoutItem.Key) == State::Failed);
+    assert(!StoryReloaded.SetInventory(ReturnWithoutItem.Key, "FindItem", 1));
     auto BadClock=*Failed.FindRecord(Deadline.Key);BadClock.TimerRemaining=-1;
     assert(!FailedLoad.Import({BadClock},Error));BadClock.TimerRemaining=301;assert(!FailedLoad.Import({BadClock},Error));
     BadClock.TimerRemaining=std::numeric_limits<double>::infinity();assert(!FailedLoad.Import({BadClock},Error));

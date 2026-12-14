@@ -56,7 +56,7 @@ UENUM(BlueprintType)
 enum class EReditusQuestAction : uint8
 {
     StartQuest, AdvanceQuest UMETA(Hidden), TurnInQuest, ReportObjectiveEvent, RetryFailedQuest, RecordChoice, RequestStepAction,
-    PlayQuestScene UMETA(DisplayName="Play Quest Scene")
+    PlayQuestScene UMETA(DisplayName="Play Quest Scene"), FailQuest
 };
 
 UENUM(BlueprintType)
@@ -195,6 +195,10 @@ struct REDITUSQUESTNPC_API FReditusQuestNPCDefinition : public FTableRowBase
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest", meta=(DisplayName="Quest", ToolTip="Select a quest row from DT_Quests or DT_QuestCatalog."))
     FDataTableRowHandle QuestRow;
+
+    /** The NPC leaves this placement after this quest starts and the current dialogue closes. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest")
+    FDataTableRowHandle DepartureQuest;
 
     UPROPERTY(BlueprintReadWrite, Category="Retired Quest System", meta=(DeprecatedProperty, DeprecationMessage="Use QuestRow. Legacy quest classes are ignored."))
     TSubclassOf<AActor> Quest;

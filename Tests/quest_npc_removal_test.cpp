@@ -48,6 +48,7 @@ struct UReditusQuestNPCComponent {
     Weak<Visibility> MapIcon;Visibility* OverheadQuestMarker=nullptr;FTimerHandle RemovalTimer;
     AActor* GetOwner(){return Owner;}UWorld* GetWorld(){return W;}
     bool ValidatePersistentID(){return Unique;}bool HasPendingBattleFollowUp()const{return FollowUp;}bool IsTalking()const{return bTalking;}
+    void CheckDepartureQuest(){}
     bool ApplyPersistentRemoval();void DestroyRememberedNPC();void HandlePersistentStateRestored();
     void RefreshQuestNPC(){ApplyPersistentRemoval();}
 };

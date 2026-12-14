@@ -52,6 +52,7 @@ void UReditusQuestNPCComponent::OnRegister()
 {
     Super::OnRegister();
     bHasDefinitionRow = DefinitionRow.DataTable && !DefinitionRow.RowName.IsNone();
+    if (!BindToOwnerInteraction) return;
     FindComponents();
     ApplyDefinition();
 }
@@ -61,7 +62,7 @@ void UReditusQuestNPCComponent::PostEditChangeProperty(FPropertyChangedEvent& Pr
 {
     Super::PostEditChangeProperty(PropertyChangedEvent);
     bHasDefinitionRow = DefinitionRow.DataTable && !DefinitionRow.RowName.IsNone();
-    ApplyDefinition();
+    if (BindToOwnerInteraction) ApplyDefinition();
 }
 #endif
 
@@ -92,6 +93,7 @@ APlayerController* UReditusQuestNPCComponent::ResolvePlayer() const
 void UReditusQuestNPCComponent::BeginPlay()
 {
     Super::BeginPlay();
+    if (!BindToOwnerInteraction) return;
     if (auto* System = UReditusQuestSubsystem::GetQuestSystem(this))
     {
         System->OnQuestStateRestored.AddUniqueDynamic(this, &UReditusQuestNPCComponent::HandlePersistentStateRestored);
@@ -99,6 +101,7 @@ void UReditusQuestNPCComponent::BeginPlay()
         System->OnNPCRemoved.AddUniqueDynamic(this, &UReditusQuestNPCComponent::HandleNPCRemoved);
         System->OnQuestSequenceFinished.AddUniqueDynamic(this, &UReditusQuestNPCComponent::HandleFollowUpSequenceFinished);
     }
+    CheckDepartureQuest();
     if (ApplyPersistentRemoval()) return;
     ApplyDefinition();
     auto* Player = ResolvePlayer();
@@ -318,7 +321,9 @@ void UReditusQuestNPCComponent::RefreshQuestNPC()
 
 void UReditusQuestNPCComponent::HandleQuestMarkerChanged(FDataTableRowHandle Quest)
 {
-    (void)Quest; // Other quests may unlock this quest's prerequisites.
+    if (const auto* Definition = ResolveDefinition())
+        if (Definition->DepartureQuest == Quest) CheckDepartureQuest();
+    // Other quests may unlock this quest's prerequisites.
     RefreshQuestNPC();
 }
 
@@ -354,10 +359,23 @@ void UReditusQuestNPCComponent::EndPlay(const EEndPlayReason::Type Reason)
 }
 
 
+void UReditusQuestNPCComponent::CheckDepartureQuest()
+{
+    const auto* Definition = ResolveDefinition();
+    if (!Definition || !Definition->DepartureQuest.DataTable || bEndingPlay) return;
+    auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
+    FReditusQuestSnapshot Departure;
+    if (System && !System->WasNPCRemoved(PersistentNPCID)
+        && System->ReadQuest(Definition->DepartureQuest, Departure) && Departure.State >= EReditusQuestState::Active)
+    {
+        RemoveNPCPermanently();
+    }
+}
+
 bool UReditusQuestNPCComponent::ApplyPersistentRemoval()
 {
     auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
-    if (!System || !System->WasNPCRemoved(PersistentNPCID) || !IsValid(GetOwner())) return false;
+    if (!System || !IsValid(GetOwner()) || !System->WasNPCRemoved(PersistentNPCID)) return false;
     if (!ValidatePersistentID()) return false;
     if (MapIcon.IsValid()) MapIcon->SetIconVisible(false);
     if (IsValid(OverheadQuestMarker)) OverheadQuestMarker->SetVisibility(false);
@@ -404,6 +422,7 @@ void UReditusQuestNPCComponent::DestroyRememberedNPC()
 }
 void UReditusQuestNPCComponent::HandlePersistentStateRestored()
 {
+    CheckDepartureQuest();
     if (ApplyPersistentRemoval() || !IsValid(GetOwner())) return;
     if (bRemovalScheduled)
     {

@@ -232,6 +232,8 @@ struct REDITUSQUESTNPC_API FReditusQuestStageDefinition
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Branches") TArray<FReditusQuestStageRoute> Routes;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Branches") FName NextStageID;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Branches") bool FinishAfterStage = false;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Branches", meta=(ToolTip="Allow the Fail Quest dialogue action to close this untimed stage permanently."))
+    bool AllowStoryFailure = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest Markers")
     EReditusQuestMarkerVisibility NPCMarkerVisibility = EReditusQuestMarkerVisibility::InheritQuest;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Cinematics") TArray<FReditusQuestSequence> OnEnterSequences;

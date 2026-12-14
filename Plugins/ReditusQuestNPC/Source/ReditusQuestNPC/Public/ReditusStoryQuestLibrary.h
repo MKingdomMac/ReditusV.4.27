@@ -25,6 +25,8 @@ class REDITUSQUESTNPC_API UReditusStoryQuestLibrary : public UBlueprintFunctionL
 {
     GENERATED_BODY()
 public:
+    UFUNCTION(BlueprintCallable, Category="Reditus|Story Quests", meta=(DisplayName="Open Quest NPC Dialogue"))
+    static bool OpenQuestNPCDialogue(AActor* NPC);
     UFUNCTION(BlueprintPure, Category="Reditus|Story Quests|Migration")
     static FDataTableRowHandle ResolveStoryQuest(TSubclassOf<AActor> OriginalQuest);
     UFUNCTION(BlueprintCallable, Category="Reditus|Story Quests", meta=(WorldContext="WorldContextObject", DefaultToSelf="WorldContextObject"))

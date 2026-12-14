@@ -30,7 +30,7 @@ class UWorld;
 DECLARE_DYNAMIC_DELEGATE(FReditusHeldTutorialBite);
 DECLARE_DYNAMIC_DELEGATE(FReditusBattleTutorialContinued);
 
-enum class EReditusTutorialLesson : uint8 { Block, AmpAttack, Overdrive, CaeserBonusAttack, WeaponMastery, Count };
+enum class EReditusTutorialLesson : uint8 { Block, AmpAttack, Overdrive, CaeserBonusAttack, WeaponMastery, Hack, Count };
 
 UCLASS(NotBlueprintable, Transient)
 class CHAPTER1REDITUS_API UReditusMovementPromptWidget : public UUserWidget
@@ -170,6 +170,8 @@ public:
         bool bShowShield = false, int32 StaminaExampleMax = 0);
     bool TrackBattleDialogue(AActor& BattleController, APlayerController& OwningController, UUserWidget& Dialogue);
     bool ShouldSaveTutorialCompletion(const UWorld& World, const USaveGame& SaveGame, EReditusTutorialLesson Lesson) const;
+    bool HasCompletedLesson(const UWorld& World, EReditusTutorialLesson Lesson) const;
+    void RecordTutorialCompletion(UWorld& World, EReditusTutorialLesson Lesson);
     void ShowCaeserBonusPrompt(AActor& Attacker, APlayerController& Player, const FText& Prompt);
     void LatchCaeserBonusAttack(AActor& Attacker);
     bool ConsumeCaeserBonusImpact(AActor& Attacker);
@@ -203,7 +205,6 @@ private:
     void ArmFirstBattleTutorial(AActor& BattleController, APlayerController& OwningController);
     void TickFirstBattleTutorial();
     void ResetFirstBattleTutorial();
-    void RecordTutorialCompletion(UWorld& World, EReditusTutorialLesson Lesson);
     void TickOverdriveTutorial(APlayerController& OwningController);
     bool ShowGuidedPrompt();
     void HideGuidedPrompt();
@@ -214,7 +215,6 @@ private:
     void MoveGuidedTarget(int32 Direction);
     void ExecuteGuidedInput(FName Movement, FKey Key);
     bool CaptureGuidedAttack(const UReditusATBComponent& ATB, AActor& Unit);
-    bool HasCompletedLesson(const UWorld& World, EReditusTutorialLesson Lesson) const;
     bool HandleCaeserBonusKey(const FKey& Key, bool bPressed, bool bRepeat);
     void RefreshCaeserBonusGlyph();
     void ReleaseCaeserBonusPrompt();

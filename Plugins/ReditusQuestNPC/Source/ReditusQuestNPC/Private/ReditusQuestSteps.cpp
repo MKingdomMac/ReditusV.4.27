@@ -87,10 +87,16 @@ bool UReditusQuestSubsystem::RequestQuestStepAction(FDataTableRowHandle Quest, F
         const bool Changed = Runtime.ApplyAction(StepKey(Key(Quest)), StepID(Delivery.StageID), StepID(ActionID));
         FlushChanges(); return Changed;
     }
-    if (!IsValid(Player) || !OnQuestDeliveryRequested.IsBound())
-    {
-        UE_LOG(LogTemp, Warning, TEXT("Quest step needs the central OnQuestDeliveryRequested inventory/reward handler.")); return false;
-    }
+    if (!IsValid(Player)) return false;
     Delivery.ReceiptID = FGuid::NewGuid(); Deliveries.Add(Key(Quest), Delivery);
-    OnQuestDeliveryRequested.Broadcast(Delivery); return true;
+    if (OnQuestDeliveryRequested.IsBound())
+    {
+        OnQuestDeliveryRequested.Broadcast(Delivery);
+        return true;
+    }
+    FString Error;
+    if (ApplyBuiltInFetchDelivery(Player, Delivery, Error)) return true;
+    CancelQuestDelivery(Quest, Delivery.ReceiptID);
+    UE_LOG(LogTemp, Warning, TEXT("Quest step exchange failed: %s"), *Error);
+    return false;
 }

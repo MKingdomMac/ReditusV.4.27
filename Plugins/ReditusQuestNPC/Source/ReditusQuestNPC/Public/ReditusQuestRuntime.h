@@ -39,6 +39,7 @@ namespace ReditusQuestRuntime
         std::vector<Route> Routes;
         std::string Next;
         bool Finish = false;
+        bool AllowStoryFailure = false;
     };
     struct Definition
     {
@@ -411,10 +412,26 @@ namespace ReditusQuestRuntime
             }
             return Any;
         }
+        bool FailFromStory(const std::string& Key)
+        {
+            const auto* D = FindDefinition(Key);
+            auto I = Records.find(Key);
+            if (!D || I == Records.end() || I->second.Status != State::Active) return false;
+            auto& Record = I->second;
+            const auto& Current = D->Stages[unsigned(StageIndex(*D, Record.StageId))];
+            if (!Current.AllowStoryFailure || Current.Timer != TimerMode::None) return false;
+            Record.Status = State::Failed;
+            Record.TimerRemaining = 0;
+            Mark(Key);
+            return true;
+        }
+
         bool RetryFailed(const std::string& Key)
         {
             auto I = Records.find(Key); const auto* D = FindDefinition(Key);
             if (!D || I == Records.end() || I->second.Status != State::Failed) return false;
+            const auto& Stage = D->Stages[unsigned(StageIndex(*D, I->second.StageId))];
+            if (Stage.Timer != TimerMode::Deadline) return false;
             if (!I->second.Actions.empty() || !I->second.Choices.empty())
             {
                 // Restart this deadline, preserving committed choices, handoffs and
@@ -510,7 +527,8 @@ namespace ReditusQuestRuntime
                     || (CurrentStage.Timer == TimerMode::None && R.TimerRemaining != 0)
                     || ((R.Status == State::Completed || R.Status == State::Failed) && R.TimerRemaining != 0)
                     || (R.Status == State::Active && CurrentStage.Timer == TimerMode::Deadline && R.TimerRemaining == 0)
-                    || (R.Status == State::Failed && (CurrentStage.Timer != TimerMode::Deadline || Done)))
+                    || (R.Status == State::Failed && (Done || (CurrentStage.Timer != TimerMode::Deadline
+                        && !(CurrentStage.AllowStoryFailure && CurrentStage.Timer == TimerMode::None)))))
                 { Error = "Invalid saved quest timer."; return false; }
                 if ((R.Status == State::Active && Done)
                     || ((R.Status == State::Ready || R.Status == State::Completed) && (!Done || NextIndex(*D, R, Current) != -1)))

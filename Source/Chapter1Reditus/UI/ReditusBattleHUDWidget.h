@@ -186,6 +186,8 @@ public:
     void SetEscapeView(const FReditusEscapeView& View, const FReditusEscapeSettings& Settings);
     /** Nonblocking battle notice, independent of action names and command/target menus. */
     UFUNCTION(BlueprintCallable, Category="Battle HUD|Notices") void ShowBattleNotice(FText Message, float Seconds = 4.f);
+    void SetCampHackGuide(bool bRequired);
+    bool IsCampHackGuideActive() const { return bCampHackGuide; }
     UPROPERTY(BlueprintReadOnly, Transient, Category="Battle HUD|Notices") FText CurrentBattleNotice;
     UPROPERTY(BlueprintReadOnly, Transient, Category="Battle HUD|Escape") FReditusEscapeView EscapeView;
 
@@ -204,6 +206,7 @@ private:
     struct FNotice { FText Message; float Seconds; };
     TArray<FNotice> NoticeQueue;
     float NoticeRemaining = 0.f;
+    bool bCampHackGuide = false;
     void AdvanceBattleNotices(float Seconds);
     UPROPERTY(Transient) UReditusBattleHUDPresenterComponent* EscapePresenter = nullptr;
     UPROPERTY(Transient) UBorder* EscapeFrame = nullptr;

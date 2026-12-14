@@ -58,7 +58,7 @@ namespace ReditusMovementPrompt
     {
         static const TCHAR* Fields[] = {
             TEXT("BlockTutorialCompleted"), TEXT("FirstAttackTutorialCompleted"), TEXT("OverdriveTutorialCompleted"),
-            TEXT("CaeserBonusAttackTutorialCompleted"), TEXT("WeaponMasteryTutorialCompleted")
+            TEXT("CaeserBonusAttackTutorialCompleted"), TEXT("WeaponMasteryTutorialCompleted"), TEXT("HackCommandTutorialCompleted")
         };
         static_assert(UE_ARRAY_COUNT(Fields) == static_cast<int32>(EReditusTutorialLesson::Count), "Tutorial flags must match the lesson order.");
         return IsValid(SaveGame) ? FindFProperty<FBoolProperty>(SaveGame->GetClass(), Fields[static_cast<uint8>(Lesson)]) : nullptr;

@@ -22,10 +22,11 @@ bool UReditusQuestSubsystem::ApplyBuiltInFetchDelivery(APlayerController* Player
     const auto* Pending = Deliveries.Find(Key(Delivery.Quest));
     const FString QuestKey = Key(Delivery.Quest);
     const auto* Record = Runtime.FindRecord(std::string(TCHAR_TO_UTF8(*QuestKey)));
+    const auto ExpectedState = Delivery.Kind == EReditusQuestDeliveryKind::StepAction
+        ? ReditusQuestRuntime::State::Active : ReditusQuestRuntime::State::Ready;
     if (!IsValid(Player) || !Player->IsLocalController() || bImporting || bApplyingNPCAction
-        || !Pending || Pending->ReceiptID != Delivery.ReceiptID || Delivery.Kind != EReditusQuestDeliveryKind::TurnIn
-        || !Record || Record->Status != ReditusQuestRuntime::State::Ready)
-    { Error = TEXT("The fetch hand-in is no longer valid."); return false; }
+        || !Pending || Pending->ReceiptID != Delivery.ReceiptID || !Record || Record->Status != ExpectedState)
+    { Error = TEXT("The quest exchange is no longer valid."); return false; }
     if (Delivery.Rewards.Experience != 0)
     { Error = TEXT("Experience rewards require the central OnQuestDeliveryRequested handler. Built-in fetch delivery supports gold and items."); return false; }
 

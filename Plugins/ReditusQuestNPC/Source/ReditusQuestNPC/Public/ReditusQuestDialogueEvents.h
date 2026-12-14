@@ -6,6 +6,8 @@
 #include "ReditusQuestSystemTypes.h"
 #include "ReditusQuestDialogueEvents.generated.h"
 
+class UParticleSystem;
+
 // Pick this event on an existing dialogue node. Leave QuestRowOverride empty
 // to use the NPC's selected quest row handle.
 UCLASS(BlueprintType, EditInlineNew, meta=(DisplayName="Reditus Quest Action"))
@@ -113,4 +115,30 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Step Action") FName ActionID;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Step Action") bool ExpectedApplied = true;
     virtual bool IsConditionMet_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor) override;
+};
+
+UCLASS(BlueprintType, EditInlineNew, meta=(DisplayName="Reditus Party Member Owned"))
+class REDITUSQUESTNPC_API UReditusQuestPartyMemberCondition : public UDialogueConditions
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Recruitment") FDataTableRowHandle Character;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Recruitment") bool RequireOwned = true;
+
+    virtual bool IsConditionMet_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor) override;
+};
+
+UCLASS(BlueprintType, EditInlineNew, meta=(DisplayName="Reditus Dialogue Particle Effect"))
+class REDITUSQUESTNPC_API UReditusDialogueParticleEvent : public UDialogueEvents
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Particle Effect") UParticleSystem* Particle = nullptr;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Particle Effect", meta=(ToolTip="Tag a single placed actor that receives the burst. Leave blank to use the speaking NPC."))
+    FName TargetActorTag;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Particle Effect") FVector RelativeLocation = FVector::ZeroVector;
+
+    virtual void RecieveEventTriggered_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor) override;
 };

@@ -82,6 +82,7 @@ public:
     // After the configured scene/dialogue and before any queued next battle.
     UPROPERTY(BlueprintAssignable, Category="Reditus|Quest NPC|Battle") FReditusNPCFollowUpFinishedEvent OnNPCFollowUpFinished;
     UFUNCTION(BlueprintCallable, Category="Reditus|New Quests") bool RetryFailedQuest(FDataTableRowHandle Quest);
+    UFUNCTION(BlueprintCallable, Category="Reditus|New Quests") bool FailQuestFromStory(FDataTableRowHandle Quest, APlayerController* Player);
     // Call from confirmed On Unit Die, before actor destruction; never from Destroyed/cleanup.
     UFUNCTION(BlueprintCallable, Category="Reditus|New Quests") bool ReportEnemyDefeated(AActor* Enemy, FName EnemyID);
     UFUNCTION(BlueprintPure, Category="Reditus|New Quests|Timers") TArray<FReditusQuestTimerStatus> GetQuestTimers() const;

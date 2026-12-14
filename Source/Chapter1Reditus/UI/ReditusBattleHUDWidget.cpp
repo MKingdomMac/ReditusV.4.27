@@ -1,6 +1,7 @@
 #include "ReditusBattleHUDWidget.h"
 #include "ReditusBattleHUDPresenterComponent.h"
 #include "../ATB/ReditusHackTargeting.h"
+#include "ReditusTutorialPrivate.h"
 #include "ReditusBattleHUDPolicy.h"
 #include "ReditusBattleHUDInputPolicy.h"
 #include "ReditusBattleHUDSkin.h"
@@ -1477,6 +1478,8 @@ bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) cons
         return Command==EReditusHUDCommand::Attack && Data && IsValid(Data->Unit) && Data->HP>0.f && Data->bCanAct;
     const bool Allowed=Data && !Data->bQueued && ReditusHUDPolicy::CanCommand(IsValid(Data->Unit),Data->HP,Data->bCanAct,Data->bReadyForCommands,bCommandsEnabled);
     if (!Allowed) return false;
+    if (bCampHackGuide && Command!=EReditusHUDCommand::Hack && Command!=EReditusHUDCommand::ChangeParty
+        && Command!=EReditusHUDCommand::ReadyAlly && Command!=EReditusHUDCommand::Items) return false;
     if (IsMenuOpen() && Command!=EReditusHUDCommand::IncreaseAmp && Command!=EReditusHUDCommand::DecreaseAmp) return false;
     switch (Command)
     {
@@ -1584,6 +1587,9 @@ void UReditusBattleHUDWidget::SetAlternateCommands(bool bEnabled)
     if (bAlternateCommands==Next) return;
     bAlternateCommands=Next;
     SelectedCommand=SelectedCommand%4+(Next ? 4 : 0);
+    if (Next && bCampHackGuide && CanExecuteCommand(EReditusHUDCommand::Hack))
+        for (int32 Index=4; Index<Buttons.Num(); ++Index)
+            if (Buttons[Index].Command==EReditusHUDCommand::Hack) { SelectedCommand=Index; break; }
     Refresh();
 }
 
@@ -1911,7 +1917,8 @@ void UReditusBattleHUDWidget::Refresh()
     }
     const FReditusBattleHUDUnit* Data = Selected();
     const bool MenuVisible=IsMenuOpen();
-    const bool ShowCommands=!MenuVisible && !bTargetSelectionActive && CanExecuteCommand(EReditusHUDCommand::Attack);
+    const bool ShowCommands=!MenuVisible && !bTargetSelectionActive &&
+        CanExecuteCommand(bCampHackGuide ? EReditusHUDCommand::Items : EReditusHUDCommand::Attack);
     const int32 Offset=bAlternateCommands ? 4 : 0;
     if (bCommandsEnabled && !IsMenuOpen() && Buttons.IsValidIndex(SelectedCommand) && !CanExecuteCommand(Buttons[SelectedCommand].Command))
         for (int32 I=Offset; I<Offset+4; ++I) if (CanExecuteCommand(Buttons[I].Command)) { SelectedCommand=I; break; }
@@ -1921,9 +1928,10 @@ void UReditusBattleHUDWidget::Refresh()
         const bool Visible=(I>=4)==bAlternateCommands && (View.Command!=EReditusHUDCommand::Hack || (Data && Data->bCanHack));
         View.Button->SetVisibility(Visible ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
         View.Button->SetIsEnabled(CanExecuteCommand(View.Command));
-        View.Label->SetColorAndOpacity(FSlateColor(I==SelectedCommand ? Gold : FLinearColor::White));
+        const bool Highlighted = I==SelectedCommand || (bCampHackGuide && View.Command==EReditusHUDCommand::Hack);
+        View.Label->SetColorAndOpacity(FSlateColor(Highlighted ? Gold : FLinearColor::White));
         FButtonStyle Style=View.Button->WidgetStyle;
-        Style.Normal=I==SelectedCommand ? SelectedFrameBrush : SilverFrameBrush;
+        Style.Normal=Highlighted ? SelectedFrameBrush : SilverFrameBrush;
         View.Button->SetStyle(Style);
     }
     for (FButtonView& View : UtilityButtons)
@@ -1941,7 +1949,12 @@ void UReditusBattleHUDWidget::Refresh()
             View.Button->SetStyle(Style);
         }
         if (View.Command==EReditusHUDCommand::ToggleAlternate)
+        {
             View.Label->SetText(Text(InputDevice==EReditusHUDInputDevice::Xbox ? (bAlternateCommands ? TEXT("RELEASE\nMAIN") : TEXT("HOLD\nMORE")) : (bAlternateCommands ? TEXT("MAIN") : TEXT("MORE"))));
+            FButtonStyle Style=View.Button->WidgetStyle;
+            Style.Normal=bCampHackGuide && !bAlternateCommands && Data && Data->bCanHack ? SelectedFrameBrush : SilverFrameBrush;
+            View.Button->SetStyle(Style);
+        }
     }
     CommandCanvas->SetVisibility(ShowCommands ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     MenuHost->SetVisibility(MenuVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -2113,11 +2126,43 @@ void UReditusBattleHUDWidget::ShowBattleNotice(FText Message,float Seconds)
     AdvanceBattleNotices(0.f);
 }
 
+void UReditusBattleHUDWidget::SetCampHackGuide(bool bRequired)
+{
+    if (bCampHackGuide == bRequired) return;
+    bCampHackGuide = bRequired;
+    Refresh();
+    AdvanceBattleNotices(0.f);
+}
+
 void UReditusBattleHUDWidget::AdvanceBattleNotices(float Seconds)
 {
     if (!NoticeFrame || !NoticeText) return;
     NoticeRemaining=FMath::Max(0.f,NoticeRemaining-FMath::Max(0.f,Seconds));
     if (NoticeRemaining>0.f) return;
+    if (bCampHackGuide && !IsMenuOpen() && NoticeQueue.Num() == 0)
+    {
+        const auto* Data = Selected();
+        const auto* Airloft = Party.FindByPredicate([](const FReditusBattleHUDUnit& Entry) { return Entry.bCanHack; });
+        if (bTargetSelectionActive)
+            CurrentBattleNotice = NSLOCTEXT("ReditusHackTutorial", "Target", "Select Bucket of Bolts and confirm Hack.");
+        else if (!Airloft)
+            CurrentBattleNotice = NSLOCTEXT("ReditusHackTutorial", "AirloftReserve", "Use Change to bring Airloft into the active party.");
+        else if (Airloft->HP <= 0.f)
+            CurrentBattleNotice = NSLOCTEXT("ReditusHackTutorial", "AirloftKO", "Revive Airloft from Items to use Hack.");
+        else if (!Data || !Data->bCanHack)
+            CurrentBattleNotice = NSLOCTEXT("ReditusHackTutorial", "Airloft", "Select Airloft when ready to use Hack.");
+        else if (bAlternateCommands)
+            CurrentBattleNotice = NSLOCTEXT("ReditusHackTutorial", "Hack", "Select the highlighted Hack command.");
+        else
+        {
+            const FKey More = InputDevice == EReditusHUDInputDevice::Xbox ? GamepadKeys.More : KeyboardMoreKey;
+            CurrentBattleNotice = FText::Format(NSLOCTEXT("ReditusHackTutorial", "More",
+                "Hold {0} for More, then select Hack."), ReditusMovementPrompt::BindingCaption(More));
+        }
+        NoticeText->SetText(CurrentBattleNotice);
+        NoticeFrame->SetVisibility(ESlateVisibility::HitTestInvisible);
+        return;
+    }
     if (NoticeQueue.Num()==0)
     {
         NoticeFrame->SetVisibility(ESlateVisibility::Collapsed);

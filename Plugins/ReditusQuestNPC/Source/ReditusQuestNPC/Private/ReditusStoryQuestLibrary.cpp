@@ -1,5 +1,6 @@
 #include "ReditusStoryQuestLibrary.h"
 #include "ReditusQuestCatalog.h"
+#include "ReditusQuestNPCComponent.h"
 #include "ReditusQuestSubsystem.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
@@ -7,6 +8,12 @@
 #include "Kismet/GameplayStatics.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
+
+bool UReditusStoryQuestLibrary::OpenQuestNPCDialogue(AActor* NPC)
+{
+    auto* Component = IsValid(NPC) ? NPC->FindComponentByClass<UReditusQuestNPCComponent>() : nullptr;
+    return Component && Component->InteractWithPlayer(UGameplayStatics::GetPlayerController(NPC, 0));
+}
 
 namespace
 {

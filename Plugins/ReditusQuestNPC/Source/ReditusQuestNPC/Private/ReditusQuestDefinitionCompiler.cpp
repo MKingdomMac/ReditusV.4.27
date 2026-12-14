@@ -56,6 +56,7 @@ bool ReditusQuestCatalog::BuildDefinition(const FReditusQuestDefinition& Source,
         ReditusQuestRuntime::Stage S; S.Id = Identifier(Stage.StageID);
         S.Timer = static_cast<ReditusQuestRuntime::TimerMode>(Stage.Timer.Mode);
         S.Seconds = Stage.Timer.Mode == EReditusQuestTimerMode::None ? 0 : Stage.Timer.DurationSeconds;
+        S.AllowStoryFailure = Stage.AllowStoryFailure;
         if (Stage.StageID.IsNone()) S.Id.clear();
         S.Next = Stage.NextStageID.IsNone() ? std::string() : Identifier(Stage.NextStageID);
         S.Finish = Stage.FinishAfterStage;

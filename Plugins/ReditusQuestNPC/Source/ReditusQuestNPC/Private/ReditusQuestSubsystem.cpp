@@ -544,9 +544,35 @@ bool UReditusQuestSubsystem::ImportQuestState(const FReditusQuestSaveData& Data,
         }
         for (FName Stage : Saved.ReachedStages) R.Milestones.insert(Identifier(Stage));
         for (FName Task : Saved.ReachedObjectives) R.ObjectiveMilestones.insert(Identifier(Task));
+        // Existing recruits keep their completed quest and never receive the tutorial reward again.
+        const auto* Authored = Definition(Saved.Quest);
+        if (Saved.Quest.RowName == TEXT("Story_BP_HackRobotQuest") && R.Version == 1 && Authored && Authored->DefinitionVersion == 2
+            && Saved.Quest.DataTable->GetPathName() == TEXT("/Game/Reditus/Story/DT_QuestCatalog.DT_QuestCatalog"))
+        {
+            R.Version = 2;
+            if (R.Path.empty()) R.Path.push_back(R.StageId);
+            if (R.StageId == "story" && (Saved.State == EReditusQuestState::Completed || Saved.State == EReditusQuestState::ReadyToDeliver))
+            {
+                R.StageId = "installcore";
+                R.Path.push_back(R.StageId);
+                R.Milestones.insert("story");
+                if (Saved.State == EReditusQuestState::Completed)
+                {
+                    const auto Install = ReditusQuestRuntime::Counter(R.StageId, "installbucketofboltscore");
+                    const auto Receive = ReditusQuestRuntime::Counter(R.StageId, "receivebucketofboltscore");
+                    R.Counts.emplace(Install, 1);
+                    R.Counts.emplace(Receive, 1);
+                    R.ObjectiveMilestones.insert(Install);
+                    R.ObjectiveMilestones.insert(Receive);
+                    R.Milestones.insert(R.StageId);
+                    R.Actions.insert("givebucketofboltscore");
+                }
+                else R.Status = ReditusQuestRuntime::State::Active;
+            }
+        }
         if (Saved.HasPendingDelivery)
         {
-            auto D = Saved.PendingDelivery; const auto* Authored = Definition(Saved.Quest);
+            auto D = Saved.PendingDelivery;
             if (D.Kind != EReditusQuestDeliveryKind::TurnIn || !D.StageID.IsNone() || !D.ActionID.IsNone()
                 || Saved.State != EReditusQuestState::ReadyToDeliver || !D.ReceiptID.IsValid()
                 || Key(D.Quest) != ID || !SameItems(D.ItemsToRemove, Authored->TurnInItems)
@@ -619,6 +645,15 @@ bool UReditusQuestSubsystem::RetryFailedQuest(FDataTableRowHandle Quest)
 {
     if (bImporting || !Prepare(Quest) || !Runtime.RetryFailed(Narrow(Key(Quest)))) return false;
     AddedNotices.AddUnique(Quest); FlushChanges(); return true;
+}
+
+bool UReditusQuestSubsystem::FailQuestFromStory(FDataTableRowHandle Quest, APlayerController* Player)
+{
+    if (bImporting || !IsValid(Player) || Deliveries.Contains(Key(Quest)) || !Prepare(Quest)) return false;
+    RefreshQuestInventory(Player);
+    if (!Runtime.FailFromStory(Narrow(Key(Quest)))) return false;
+    FlushChanges();
+    return true;
 }
 
 bool UReditusQuestSubsystem::IsTickable() const
