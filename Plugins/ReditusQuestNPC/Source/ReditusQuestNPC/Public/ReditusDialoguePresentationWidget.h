@@ -71,6 +71,7 @@ private:
     void ApplyTextStyle();
     void RefreshSpeakerName();
     void RefreshChoices();
+    void RefreshDialogueLayout(const FGeometry& Geometry, bool bInSequence);
     void RefreshControls();
     void UpdateLog(double Delta);
     void UpdateHeld();
@@ -90,6 +91,8 @@ private:
 
     UPROPERTY(Transient) UWidget* PortraitContainer = nullptr;
     UPROPERTY(Transient) UWidget* DialogueTextContainer = nullptr;
+    UPROPERTY(Transient) UWidget* DialogueBackground = nullptr;
+    UPROPERTY(Transient) UScrollBox* DialogueBodyScroll = nullptr;
     UPROPERTY(Transient) UWidget* SequenceControls = nullptr;
     UPROPERTY(Transient) UBorder* SpeakerFrame = nullptr;
     UPROPERTY(Transient) UBorder* ChoiceFrame = nullptr;
@@ -105,6 +108,9 @@ private:
     UPROPERTY(Transient) UTextBlock* AdvanceLabel = nullptr;
     UPROPERTY(Transient) UTextBlock* LogLabel = nullptr;
     UPROPERTY(Transient) UTextBlock* SkipLabel = nullptr;
+    UPROPERTY(Transient) UImage* SkipGlyph = nullptr;
+    UPROPERTY(Transient) UBorder* SkipKeycap = nullptr;
+    UPROPERTY(Transient) UTextBlock* SkipKey = nullptr;
     UPROPERTY(Transient) UTextBlock* StatusLabel = nullptr;
     UPROPERTY(Transient) TArray<UReditusDialogueChoiceProxy*> ChoiceProxies;
 
@@ -119,6 +125,7 @@ private:
     bool bPresentationReady = false;
     bool UsingGamepad = false;
     FVector2D OriginalPortraitBounds = FVector2D(256.f, 256.f);
+    int32 BodyNode = INDEX_NONE;
     double LastTime = 0;
     double CandidateAge = 0;
     uint64 CandidateLine = 0;

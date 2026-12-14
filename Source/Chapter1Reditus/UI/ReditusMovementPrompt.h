@@ -30,7 +30,7 @@ class UWorld;
 DECLARE_DYNAMIC_DELEGATE(FReditusHeldTutorialBite);
 DECLARE_DYNAMIC_DELEGATE(FReditusBattleTutorialContinued);
 
-enum class EReditusTutorialLesson : uint8 { Block, AmpAttack, Overdrive, Count };
+enum class EReditusTutorialLesson : uint8 { Block, AmpAttack, Overdrive, CaeserBonusAttack, WeaponMastery, Count };
 
 UCLASS(NotBlueprintable, Transient)
 class CHAPTER1REDITUS_API UReditusMovementPromptWidget : public UUserWidget
@@ -170,6 +170,12 @@ public:
         bool bShowShield = false, int32 StaminaExampleMax = 0);
     bool TrackBattleDialogue(AActor& BattleController, APlayerController& OwningController, UUserWidget& Dialogue);
     bool ShouldSaveTutorialCompletion(const UWorld& World, const USaveGame& SaveGame, EReditusTutorialLesson Lesson) const;
+    void ShowCaeserBonusPrompt(AActor& Attacker, APlayerController& Player, const FText& Prompt);
+    void LatchCaeserBonusAttack(AActor& Attacker);
+    bool ConsumeCaeserBonusImpact(AActor& Attacker);
+    void FinishCaeserBonusAttack(AActor& Attacker);
+    void WaitForCaeserBonusAttack(AActor& BattleController, const FReditusBattleTutorialContinued& Continue);
+    void QueueWeaponMasteryTutorial(AActor& BattleController, APlayerController& Player, const FText& Title, const FText& Body);
 
 private:
     friend class FReditusMovementPromptInputObserver;
@@ -208,6 +214,13 @@ private:
     void MoveGuidedTarget(int32 Direction);
     void ExecuteGuidedInput(FName Movement, FKey Key);
     bool CaptureGuidedAttack(const UReditusATBComponent& ATB, AActor& Unit);
+    bool HasCompletedLesson(const UWorld& World, EReditusTutorialLesson Lesson) const;
+    bool HandleCaeserBonusKey(const FKey& Key, bool bPressed, bool bRepeat);
+    void RefreshCaeserBonusGlyph();
+    void ReleaseCaeserBonusPrompt();
+    void ResetCaeserBonusAttack(bool bContinueAttack);
+    void TickCaeserTutorials();
+    UFUNCTION() void CompleteWeaponMasteryTutorial();
 
     enum class EGuidedTurn : uint8 { Inactive, WaitForTurn, Amp, Attack, OpeningTargets, Target, ConfirmingTarget, Resolving, Overdrive };
 
@@ -226,6 +239,9 @@ private:
 
     UPROPERTY(Transient)
     UReditusMovementPromptWidget* GuidedPrompt = nullptr;
+
+    UPROPERTY(Transient)
+    UReditusMovementPromptWidget* CaeserBonusPrompt = nullptr;
 
     UPROPERTY(Transient)
     UTexture2D* KeyboardGlyph = nullptr;
@@ -261,6 +277,25 @@ private:
     TWeakObjectPtr<AActor> GuidedTarget;
     TWeakObjectPtr<UWorld> GuidedPauseWorld;
     TWeakPtr<SWidget> PreviousDialogueFocus;
+    TWeakPtr<SWidget> PreviousBonusFocus;
+    TWeakObjectPtr<AActor> BonusAttacker;
+    TWeakObjectPtr<AActor> BonusController;
+    TWeakObjectPtr<AActor> BonusTarget;
+    TWeakObjectPtr<UReditusBattleHUDWidget> BonusHUD;
+    TWeakObjectPtr<UWorld> BonusPauseWorld;
+    FReditusBattleTutorialContinued ResumeAfterBonus;
+    int32 BonusActionToken = INDEX_NONE;
+    float BonusDeadline = 0.f;
+    bool bBonusImpactPlayed = false;
+    bool bTeachingBonusAttack = false;
+    FKey DisplayedBonusKey;
+    TSet<FKey> BonusHeldKeys;
+    FText CaeserBonusCaption;
+    TWeakObjectPtr<AActor> MasteryTutorialController;
+    TWeakObjectPtr<AActor> MasteryTutorialEncounter;
+    TWeakObjectPtr<APlayerController> MasteryTutorialPlayer;
+    FText MasteryTutorialTitle;
+    FText MasteryTutorialBody;
     FReditusBattleTutorialContinued DialogueContinued;
     TSet<FKey> GuidedHeldKeys;
     FKey GuidedBinding;
@@ -313,6 +348,30 @@ public:
     /** Call immediately after the block input sets the target's IsDefending flag. */
     UFUNCTION(BlueprintCallable, Category = "Reditus|Tutorial")
     static void NotifyBlockTutorialDefense(AActor* Defender);
+
+    /** Call after the existing timed window opens and the cue is visible. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Tutorial")
+    static void TeachCaeserBonusAtOpenWindow(AActor* Attacker, FText Prompt, bool bTeach = true);
+
+    /** Handles Caeser's accepted press. Other characters keep their existing attack path. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Combat|Timed Attack")
+    static bool QueueCaeserBonusAttack(AActor* Attacker);
+
+    /** Call on the follow-up slash's impact notify before doing bonus damage. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Combat|Timed Attack")
+    static bool ConsumeCaeserBonusImpact(AActor* Attacker);
+
+    /** Call on the follow-up slash's final notify to resume the normal return. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Combat|Timed Attack")
+    static void FinishCaeserBonusAttack(AActor* Attacker);
+
+    /** Continue immediately unless Caeser has an accepted follow-up still animating. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Combat|Timed Attack")
+    static void ContinueAfterCaeserBonusAttack(AActor* BattleController, FReditusBattleTutorialContinued ContinueAttack);
+
+    /** Queue the editable mastery explanation after equipping the rifle and restoring the HUD. */
+    UFUNCTION(BlueprintCallable, Category = "Reditus|Tutorial")
+    static void QueueWeaponMasteryTutorial(AActor* BattleController, FText Title, FText Message);
 
     /** The regular story save operation, including battle lessons completed in this playthrough. */
     UFUNCTION(BlueprintCallable, Category = "Reditus|Tutorial",

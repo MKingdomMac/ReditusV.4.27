@@ -1,4 +1,5 @@
 #include "ReditusEnemyPhaseComponent.h"
+#include "Data/ReditusEnemyRows.h"
 
 UReditusEnemyPhaseComponent::UReditusEnemyPhaseComponent()
 {
@@ -22,12 +23,15 @@ void UReditusEnemyPhaseComponent::InitializeFromEnemyDefinition(
 	{
 		return Phase.Trigger!=EReditusEnemyPhaseTrigger::None || !Phase.PhaseID.IsNone() ||
 			Phase.ElementAffinityOverride.Num()>0 || Phase.SkillMode!=EReditusEnemyPhaseSkillMode::KeepCurrent ||
-			!Phase.AIProfileID.IsNone() || !Phase.SpecialBehaviorClass.IsNull() ||
-			!Phase.SpecialSkillID.IsNone() || !Phase.SpecialSkillClass.IsNull() || !Phase.NotificationText.IsEmpty();
+			!Phase.AIProfileID.IsNone() || !Phase.AIProfile.IsNull() || !Phase.SpecialBehaviorClass.IsNull() ||
+			!Phase.SpecialSkill.IsNull() ||
+			!Phase.SpecialSkillClass.IsNull() || !Phase.NotificationText.IsEmpty();
 	});
 	PhaseDefinitions = bHasTablePhases ? EnemyDefinition.Phases : Phases;
+	for (auto& Phase : PhaseDefinitions) ReditusEnemyRows::ResolvePhase(Phase);
 	CurrentElementAffinity = EnemyDefinition.ElementAffinity;
 	CurrentSkills = EnemyDefinition.Skills;
+	ReditusEnemyRows::ValidateSkillWeights(CurrentSkills);
 	CurrentAIProfileID = EnemyDefinition.AIProfileID;
 	CurrentSpecialBehaviorClass = EnemyDefinition.SpecialBehaviorClass;
 	bInitialized = true;
@@ -35,7 +39,7 @@ void UReditusEnemyPhaseComponent::InitializeFromEnemyDefinition(
 	bWasStaggered = false; LastStaggerBuff.Reset(); LastObservedCycle=INDEX_NONE;
 	bAwaitingStaggerRecovery = false;
 	LastNotification=FText::GetEmpty();
-	SetPhaseAIProfile(NAME_None);
+	SetPhaseAIProfile(FDataTableRowHandle(), NAME_None);
 }
 
 bool UReditusEnemyPhaseComponent::HasNextPhase() const

@@ -38,12 +38,29 @@ bool UReditusQuestSubsystem::ApplyBuiltInFetchDelivery(APlayerController* Player
     };
     TArray<Change> Changes;
     std::vector<ReditusFetchQuestExchange::Item> Balances;
+    TArray<FName>* Recipes = nullptr;
+    TArray<FName> OriginalRecipes;
+    TArray<FName> UpdatedRecipes;
     auto AddItems = [&](const TArray<FReditusQuestItemAmount>& Items, bool Cost) -> bool
     {
         for (const auto& Item : Items)
         {
             EReditusQuestItemKind Kind;
-            if (Item.Amount <= 0 || !ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind)) return false;
+            if (!ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind) ||
+                !ReditusQuestItemRouting::IsValidAmount(Kind, Item.Amount)) return false;
+            if (Kind == EReditusQuestItemKind::Recipe)
+            {
+                if (!Recipes)
+                {
+                    Recipes = ReditusQuestItemRouting::RecipeInventory(*Player);
+                    if (!Recipes) return false;
+                    OriginalRecipes = *Recipes;
+                    UpdatedRecipes = OriginalRecipes;
+                }
+                if (!Cost) UpdatedRecipes.AddUnique(Item.ItemRow.RowName);
+                else if (UpdatedRecipes.Remove(Item.ItemRow.RowName) == 0) return false;
+                continue;
+            }
             const FName PropertyName = Kind == EReditusQuestItemKind::Usable ? FName(TEXT("usableItems"))
                 : Kind == EReditusQuestItemKind::Misc ? FName(TEXT("miscItems"))
                 : Kind == EReditusQuestItemKind::KeyItem ? FName(TEXT("KeyItems")) : FName(TEXT("equipment"));
@@ -92,6 +109,7 @@ bool UReditusQuestSubsystem::ApplyBuiltInFetchDelivery(APlayerController* Player
         if (Amount == 0) Helper.RemovePair(&ChangeValue.Name); else Helper.AddPair(&ChangeValue.Name, &Amount);
     }
     if (GoldProperty) GoldProperty->SetPropertyValue_InContainer(Player, GoldAfter);
+    if (Recipes) *Recipes = MoveTemp(UpdatedRecipes);
     if (ConfirmQuestDelivery(Delivery.Quest, Delivery.ReceiptID)) return true;
 
     // Restore exact map membership, including an originally present zero entry.
@@ -101,5 +119,6 @@ bool UReditusQuestSubsystem::ApplyBuiltInFetchDelivery(APlayerController* Player
         if (ChangeValue.Existed) Helper.AddPair(&ChangeValue.Name, &ChangeValue.Before); else Helper.RemovePair(&ChangeValue.Name);
     }
     if (GoldProperty) GoldProperty->SetPropertyValue_InContainer(Player, GoldBefore);
+    if (Recipes) *Recipes = MoveTemp(OriginalRecipes);
     Error = TEXT("Fetch receipt confirmation failed; inventory was restored."); return false;
 }

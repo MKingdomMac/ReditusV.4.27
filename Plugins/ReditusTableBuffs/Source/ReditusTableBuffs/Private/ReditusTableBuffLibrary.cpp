@@ -417,6 +417,26 @@ namespace
         return AilmentEnumerator(ID) ? ID : NAME_None;
     }
 
+    bool HasEnemyTableImmunity(const AActor& Unit, const UDataTable* BuffTable, FName BuffID, FName StatusFamily)
+    {
+        const auto* ID = FindFProperty<FNameProperty>(Unit.GetClass(), TEXT("EnemyID"));
+        const FName EnemyID = ID ? ID->GetPropertyValue_InContainer(&Unit) : NAME_None;
+        if (EnemyID.IsNone()) return false;
+        const auto* EnemyTable = LoadObject<UDataTable>(nullptr,
+            TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
+        const uint8* Row = EnemyTable ? EnemyTable->FindRowUnchecked(EnemyID) : nullptr;
+        if (!Row) return false;
+        const auto* Array = FindFProperty<FArrayProperty>(EnemyTable->GetRowStruct(), TEXT("StatusImmunities"));
+        const auto* Element = Array ? CastField<FStructProperty>(Array->Inner) : nullptr;
+        if (!Element || Element->Struct != FDataTableRowHandle::StaticStruct()) return false;
+        return Array->ContainerPtrToValuePtr<TArray<FDataTableRowHandle>>(Row)->ContainsByPredicate(
+            [BuffTable, BuffID, StatusFamily](const FDataTableRowHandle& Handle)
+            {
+                return Handle.DataTable == BuffTable && !Handle.RowName.IsNone() &&
+                    (Handle.RowName == BuffID || Handle.RowName == StatusFamily);
+            });
+    }
+
     struct FReflectedStatusEnum
     {
         const UEnum* Enum = nullptr;
@@ -961,6 +981,7 @@ namespace
             Seen.Add(Unit);
             if (Slot == AggroFocusSlot && (!MatchesCatalogueSide(Unit, TEXT("Player")) || ReadBool(Unit, TEXT("Swallowed"))))
                 continue;
+            if (HasEnemyTableImmunity(*Unit, BuffTable, BuffID, EquipmentStatus)) continue;
             const auto EquipmentResistance = ReadEquipmentResistance(Unit, Battle, EquipmentStatus);
             if (EquipmentResistance == EEquipmentResistance::Immune) continue;
             if (bLegacy)

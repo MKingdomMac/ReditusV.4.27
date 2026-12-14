@@ -90,7 +90,7 @@ bool UReditusStoryQuestLibrary::UpdateStoryQuest(UObject* Context, FDataTableRow
     const bool Before = System->ShowQuestNotifications;
     TGuardValue<bool> Notices(System->ShowQuestNotifications, Before && !IgnoreNotification);
     bool Changed = false;
-    if (Task->Kind == EReditusQuestObjectiveKind::CollectItem)
+    if (Task->Kind == EReditusQuestObjectiveKind::CollectItem || Task->Kind == EReditusQuestObjectiveKind::CollectAnyRecipe)
         Changed = System->RefreshQuestInventory(UGameplayStatics::GetPlayerController(Context, 0));
     else
     {

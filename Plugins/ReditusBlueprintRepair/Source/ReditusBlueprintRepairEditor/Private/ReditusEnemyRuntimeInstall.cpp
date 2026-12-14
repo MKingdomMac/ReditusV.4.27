@@ -216,6 +216,221 @@ namespace ReditusEnemyRuntimeInstallPrivate
     }
     FAutoConsoleCommand Phases(TEXT("Reditus.InstallEnemyPhases"),TEXT("Install enemy phase runtime/authoring for every enemy, plus elite identification."),FConsoleCommandDelegate::CreateStatic(&InstallPhases));
     FAutoConsoleCommand Experience(TEXT("Reditus.InstallEnemyLevelExperience"),TEXT("Replace both hard-coded level XP multiplications with editable shared scaling."),FConsoleCommandDelegate::CreateStatic(&InstallXP));
+
+    void RepairBulkInventoryKeys()
+    {
+        auto* Player = Load(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGPlayerController.BP_JRPGPlayerController"));
+        if (!Player) return;
+        const auto Find = [Player](const TCHAR* Function, const TCHAR* NodeName, const TCHAR* PinName)
+        {
+            return Pin(Node(Graph(Player, Function), NodeName), PinName);
+        };
+        struct FConnection { UEdGraphPin* Key; UEdGraphPin* Item; };
+        const FConnection Connections[] = {
+            {Find(TEXT("AddAllMiscItemsToInventory"), TEXT("K2Node_MacroInstance_2"), TEXT("Array Element")),
+             Find(TEXT("AddAllMiscItemsToInventory"), TEXT("K2Node_CallFunction_2"), TEXT("miscItem"))},
+            {Find(TEXT("AddAllEquipmentToInventory"), TEXT("K2Node_MacroInstance_3"), TEXT("Array Element")),
+             Find(TEXT("AddAllEquipmentToInventory"), TEXT("K2Node_CallFunction_9"), TEXT("equipment"))}
+        };
+        TArray<FConnection> Missing;
+        for (const auto& Connection : Connections)
+        {
+            if (!Connection.Key || !Connection.Item ||
+                (Connection.Item->LinkedTo.Num() != 0 && !Connection.Item->LinkedTo.Contains(Connection.Key)))
+            {
+                UE_LOG(LogTemp, Error, TEXT("Bulk inventory item-key layout changed. Inspect the player controller before reconnecting rewards."));
+                return;
+            }
+            if (Connection.Item->LinkedTo.Num() == 0) Missing.Add(Connection);
+        }
+        if (Missing.Num() == 0)
+        {
+            UE_LOG(LogTemp, Display, TEXT("REDITUS_ENEMY_INVENTORY_KEYS_ALREADY_CONNECTED"));
+            return;
+        }
+        if (!Backup(Player, TEXT("EnemyRowHandleLoot"))) return;
+        bLinkFailed = false;
+        for (const auto& Connection : Missing) Link(Connection.Key, Connection.Item);
+        if (Save(Player)) UE_LOG(LogTemp, Display, TEXT("REDITUS_ENEMY_INVENTORY_KEYS_SAVED"));
+    }
+
+    void InstallTableLoot()
+    {
+        if (!GEditor || GEditor->PlayWorld) return;
+        RepairBulkInventoryKeys();
+        auto* Battle = Load(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleBase.BP_BattleBase"));
+        auto* Controller = Load(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleController.BP_BattleController"));
+        auto* Library = FindObject<UClass>(nullptr, TEXT("/Script/Chapter1Reditus.ReditusEnemyRuntimeLibrary"));
+        auto* Spawn = Battle ? Graph(Battle, TEXT("EventGraph")) : nullptr;
+        auto* Victory = Controller ? Graph(Controller, TEXT("EventGraph")) : nullptr;
+        const FName CollectName(TEXT("Reditus_CollectTableEnemyDrops"));
+        const FName RouteName(TEXT("Reditus_HasTableEnemyDrops"));
+        const FName ResetName(TEXT("Reditus_ResetAdditionalEnemyDrops"));
+        const FName GrantName(TEXT("Reditus_GrantAdditionalEnemyDrops"));
+        const bool bCollected = Node(Spawn, CollectName) && Node(Spawn, RouteName) && Node(Spawn, ResetName);
+        const bool bGranted = Node(Victory, GrantName) != nullptr;
+        if (bCollected && bGranted)
+        {
+            UE_LOG(LogTemp, Display, TEXT("REDITUS_TABLE_ENEMY_LOOT_ALREADY_INSTALLED"));
+            return;
+        }
+
+        auto* Mastery = Node(Spawn, TEXT("K2Node_CallFunction_58"));
+        auto* Legacy = Node(Spawn, TEXT("K2Node_CallFunction_47_DT"));
+        auto* ClearMap = Node(Spawn, TEXT("K2Node_CallFunction_10"));
+        auto* ResetXP = Node(Spawn, TEXT("K2Node_VariableSet_2"));
+        auto* Equipment = Node(Victory, TEXT("K2Node_CallFunction_120"));
+        auto* Delay = Node(Victory, TEXT("K2Node_CallFunction_210"));
+        auto* ActiveBattle = Pin(Node(Victory, TEXT("K2Node_VariableGet_112")), TEXT("currentBattle"));
+        auto* Player = Pin(Node(Victory, TEXT("K2Node_VariableGet_220")), TEXT("jRPGPlayerController"));
+        const auto Linked = [](UEdGraphNode* Before, UEdGraphNode* After)
+        {
+            auto* Then = Pin(Before, UEdGraphSchema_K2::PN_Then);
+            return Then && Then->LinkedTo.Num() == 1 && Then->LinkedTo[0] == Pin(After, UEdGraphSchema_K2::PN_Execute);
+        };
+        auto* BattleSource = Pin(Mastery, TEXT("Battle"));
+        auto* EnemySource = Pin(Mastery, TEXT("Enemy"));
+        if (!Library || !Spawn || !Victory || (!bCollected &&
+            (Node(Spawn, CollectName) || Node(Spawn, RouteName) || Node(Spawn, ResetName) ||
+             !Linked(Mastery, Legacy) || !Linked(ClearMap, ResetXP) || !BattleSource || !EnemySource ||
+             BattleSource->LinkedTo.Num() != 1 || EnemySource->LinkedTo.Num() != 1)) ||
+            (!bGranted && (!Linked(Equipment, Delay) || !ActiveBattle || !Player)))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Table enemy loot hook preflight failed. Check the battle setup and victory graphs."));
+            return;
+        }
+        if ((!bCollected && !Backup(Battle, TEXT("EnemyRowHandleLoot"))) ||
+            (!bGranted && !Backup(Controller, TEXT("EnemyRowHandleLoot")))) return;
+
+        bLinkFailed = false;
+        TArray<UBlueprint*> Changed;
+        const auto Insert = [](UEdGraphNode* Before, UEdGraphNode* After, UEdGraphNode* Added)
+        {
+            auto* Then = Pin(Before, UEdGraphSchema_K2::PN_Then);
+            auto* Exec = Pin(After, UEdGraphSchema_K2::PN_Execute);
+            Then->BreakLinkTo(Exec);
+            Link(Then, Pin(Added, UEdGraphSchema_K2::PN_Execute));
+            Link(Pin(Added, UEdGraphSchema_K2::PN_Then), Exec);
+        };
+        if (!bCollected)
+        {
+            auto* Collect = Call(Spawn, Library, TEXT("CollectEnemyDefinitionDrops"), CollectName, Mastery->NodePosX + 310, Mastery->NodePosY - 200);
+            auto* Reset = Call(Spawn, Library, TEXT("ResetAdditionalEnemyDrops"), ResetName, ClearMap->NodePosX + 260, ClearMap->NodePosY - 150);
+            if (!Collect || !Reset) return;
+            auto* Route = NewObject<UK2Node_IfThenElse>(Spawn, RouteName, RF_Transactional);
+            Spawn->AddNode(Route, false, false);
+            Route->CreateNewGuid();
+            Route->AllocateDefaultPins();
+            Route->NodePosX = Collect->NodePosX + 320;
+            Route->NodePosY = Collect->NodePosY;
+            auto* Then = Pin(Mastery, UEdGraphSchema_K2::PN_Then);
+            auto* LegacyExec = Pin(Legacy, UEdGraphSchema_K2::PN_Execute);
+            Then->BreakLinkTo(LegacyExec);
+            Link(Then, Pin(Collect, UEdGraphSchema_K2::PN_Execute));
+            Link(BattleSource->LinkedTo[0], Pin(Collect, TEXT("Battle")));
+            Link(EnemySource->LinkedTo[0], Pin(Collect, TEXT("Enemy")));
+            Link(Pin(Collect, UEdGraphSchema_K2::PN_Then), Route->GetExecPin());
+            Link(Pin(Collect, UEdGraphSchema_K2::PN_ReturnValue), Route->GetConditionPin());
+            Link(Route->GetElsePin(), LegacyExec);
+            Link(BattleSource->LinkedTo[0], Pin(Reset, TEXT("Battle")));
+            Insert(ClearMap, ResetXP, Reset);
+            Changed.Add(Battle);
+        }
+        if (!bGranted)
+        {
+            auto* Grant = Call(Victory, Library, TEXT("GrantAdditionalEnemyDrops"), GrantName, Equipment->NodePosX + 275, Equipment->NodePosY - 180);
+            if (!Grant) return;
+            Link(ActiveBattle, Pin(Grant, TEXT("Battle")));
+            Link(Player, Pin(Grant, TEXT("Player")));
+            Insert(Equipment, Delay, Grant);
+            Changed.Add(Controller);
+        }
+        if (bLinkFailed) return;
+
+        TArray<UPackage*> Packages;
+        for (auto* BP : Changed)
+        {
+            FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+            FKismetEditorUtilities::CompileBlueprint(BP);
+            if (BP->Status == BS_Error) return;
+            BP->MarkPackageDirty();
+            Packages.Add(BP->GetOutermost());
+        }
+        if (UEditorLoadingAndSavingUtils::SavePackages(Packages, true))
+            UE_LOG(LogTemp, Display, TEXT("REDITUS_TABLE_ENEMY_LOOT_SAVED"));
+    }
+
+    FAutoConsoleCommand TableLoot(TEXT("Reditus.InstallEnemyTableLoot"),
+        TEXT("Wire table-spawned enemy drops into the battle reward and victory graphs."),
+        FConsoleCommandDelegate::CreateStatic(&InstallTableLoot));
+
+    void InstallEnemySkillHandleReader()
+    {
+        if (!GEditor || GEditor->PlayWorld) return;
+        auto* BP = Load(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/BP_EnemyUnitBase.BP_EnemyUnitBase"));
+        auto* Init = BP ? Graph(BP, TEXT("InitializeEnemyUnitBase")) : nullptr;
+        auto* Break = Node(Init, TEXT("K2Node_BreakStruct_EnemySkillIDEntry"));
+        auto* Entry = Pin(Break, TEXT("ReditusEnemySkillEntry"));
+        if (!Entry || Entry->LinkedTo.Num() != 1) return;
+
+        const FName ReaderName(TEXT("Reditus_ReadEnemySkillHandle"));
+        auto* OldName = Pin(Break, TEXT("SkillID"));
+        auto* Existing = Node(Init, ReaderName);
+        auto* ExistingName = Pin(Existing, UEdGraphSchema_K2::PN_ReturnValue);
+        const TArray<UEdGraphPin*> Consumers = {
+            Pin(Node(Init, TEXT("K2Node_CallFunction_MapAdd_4")), TEXT("Key")),
+            Pin(Node(Init, TEXT("K2Node_CallFunction_Skills_EqualEqual_NameName_6")), TEXT("A")),
+            Pin(Node(Init, TEXT("K2Node_CallFunction_ValidateEnemySkillID")), TEXT("Skill ID")),
+            Pin(Node(Init, TEXT("K2Node_CallFunction_Skills_Conv_NameToString_13")), TEXT("InName"))
+        };
+        for (auto* Consumer : Consumers)
+        {
+            if (!Consumer || Consumer->PinType.PinCategory != UEdGraphSchema_K2::PC_Name ||
+                (Consumer->LinkedTo.Num() && Consumer->LinkedTo[0] != OldName && Consumer->LinkedTo[0] != ExistingName))
+            {
+                UE_LOG(LogTemp, Error, TEXT("Enemy skill handle migration found an unexpected Blueprint input."));
+                return;
+            }
+        }
+        if (OldName && OldName->LinkedTo.ContainsByPredicate([&Consumers](const UEdGraphPin* Linked)
+            { return !Consumers.Contains(Linked); }))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Enemy skill handle migration found an unaccounted reader of the old SkillID pin."));
+            return;
+        }
+
+        auto* Source = Entry->LinkedTo[0];
+        auto* ReaderEntry = Pin(Existing, TEXT("Entry"));
+        if (!OldName && ReaderEntry && ReaderEntry->LinkedTo.Contains(Source) &&
+            !Consumers.ContainsByPredicate([ExistingName](const UEdGraphPin* Consumer)
+            { return !Consumer->LinkedTo.Contains(ExistingName); }))
+        {
+            UE_LOG(LogTemp, Display, TEXT("REDITUS_ENEMY_SKILL_HANDLE_READER_ALREADY_INSTALLED"));
+            return;
+        }
+        if (!Backup(BP, TEXT("EnemySkillHandleOnly"))) return;
+
+        auto* Library = FindObject<UClass>(nullptr, TEXT("/Script/Chapter1Reditus.ReditusEnemyRuntimeLibrary"));
+        auto* Reader = Call(Init, Library, TEXT("GetEnemySkillRowName"), ReaderName, Break->NodePosX, Break->NodePosY - 210);
+        if (!Reader) return;
+        bLinkFailed = false;
+        ReaderEntry = Pin(Reader, TEXT("Entry"));
+        auto* SkillName = Pin(Reader, UEdGraphSchema_K2::PN_ReturnValue);
+        if (!ReaderEntry || !SkillName) return;
+        if (!ReaderEntry->LinkedTo.Contains(Source)) Link(Source, ReaderEntry);
+        for (auto* Consumer : Consumers)
+        {
+            if (OldName && OldName->LinkedTo.Contains(Consumer)) OldName->BreakLinkTo(Consumer);
+            if (!SkillName->LinkedTo.Contains(Consumer)) Link(SkillName, Consumer);
+        }
+        if (OldName && OldName->LinkedTo.Num() == 0) Break->RemovePin(OldName);
+        if (Save(BP)) UE_LOG(LogTemp, Display, TEXT("REDITUS_ENEMY_SKILL_HANDLE_READER_SAVED"));
+    }
+
+    FAutoConsoleCommand SkillHandleReader(TEXT("Reditus.InstallEnemySkillHandleReader"),
+        TEXT("Connect enemy skill selection to the selected row handle."),
+        FConsoleCommandDelegate::CreateStatic(&InstallEnemySkillHandleReader));
+
     void AuditDefinitions(const TArray<FString>& Args)
     {
         auto* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
@@ -226,4 +441,35 @@ namespace ReditusEnemyRuntimeInstallPrivate
             UE_LOG(LogTemp,Display,TEXT("REDITUS_ENEMY_DEFINITIONS_AUDIT: %d rows at %s"),Table->GetRowNames().Num(),*Path);
     }
     FAutoConsoleCommand DefinitionAudit(TEXT("Reditus.AuditEnemyDefinitions"),TEXT("Export current enemy rows for focused migration verification; no data mutation."),FConsoleCommandWithArgsDelegate::CreateStatic(&AuditDefinitions));
+
+    void StageEnemyRowMigration()
+    {
+        if (!IsRunningCommandlet()) return;
+        auto* Table = LoadObject<UDataTable>(nullptr,
+            TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
+        FString Json;
+        if (!Table || !Table->GetRowStruct() || !FFileHelper::LoadFileToString(Json,
+            *(FPaths::ProjectSavedDir() / TEXT("Temp/ReditusEnemyRows/expected.json")))) return;
+
+        // The UE4 editor scripting helper for JSON strings uses a CSV factory.
+        // Parse into a transient table with the native JSON importer first.
+        auto* Staged = NewObject<UDataTable>(GetTransientPackage());
+        Staged->RowStruct = Table->RowStruct;
+        const auto Problems = Staged->CreateTableFromJSONString(Json);
+        if (Problems.Num() != 0 || Staged->GetRowNames().Num() != Table->GetRowNames().Num())
+        {
+            for (const FString& Problem : Problems) UE_LOG(LogTemp, Error, TEXT("Enemy migration: %s"), *Problem);
+            return;
+        }
+        for (const FName Name : Table->GetRowNames())
+            if (!Staged->FindRowUnchecked(Name)) return;
+
+        for (const auto& Row : Staged->GetRowMap())
+            Table->AddRow(Row.Key, *reinterpret_cast<const FTableRowBase*>(Row.Value));
+        UE_LOG(LogTemp, Display, TEXT("REDITUS_ENEMY_ROWS_STAGED: %d rows for verification"), Table->GetRowNames().Num());
+    }
+
+    FAutoConsoleCommand EnemyRowMigration(TEXT("Reditus.StageEnemyRowMigration"),
+        TEXT("Load the verified enemy migration data in a commandlet. Does not save the package."),
+        FConsoleCommandDelegate::CreateStatic(&StageEnemyRowMigration));
 }

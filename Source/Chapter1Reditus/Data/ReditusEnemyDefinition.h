@@ -118,15 +118,11 @@ struct CHAPTER1REDITUS_API FReditusEnemySkillEntry
     GENERATED_BODY()
 
 public:
-    // DT_Skills row ID. Named entries may use legacy or generic skill execution.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill",
-        meta = (ToolTip = "DT_Skills row name. None is a normal attack only when LegacySkillClass is also empty."))
-    FName SkillID = NAME_None;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill", meta = (ReditusEnemyCatalog = "DT_Skills"))
+    FDataTableRowHandle Skill;
 
-    // Retained for older readers and existing serialized enemy rows.
-    // The new ID path takes its class from DT_Skills.LegacySkill.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill",
-        meta = (ToolTip = "Compatibility class path. The new SkillID path uses LegacySkill from the selected DT_Skills row."))
+        meta = (ToolTip = "Class-based skill used when no skill row is selected. Leave both fields empty for a normal attack."))
     FSoftClassPath LegacySkillClass;
 
     // Relative weight, not a percentage. Non-positive weights are not selected.
@@ -142,17 +138,14 @@ struct CHAPTER1REDITUS_API FReditusEnemyDropEntry
 
 public:
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop")
-	FName ItemID = NAME_None;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop",
+		meta = (ReditusEnemyCatalog = "DT_UsableItems,DT_MiscItems,DT_Equipment,DT_KeyItems,DT_Recipes"))
+	FDataTableRowHandle Item;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop")
-	FSoftClassPath LegacyItemClass;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop")
-	EReditusEnemyDropType DropType = EReditusEnemyDropType::MiscItem;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float DropChance = 1.0f;
+	/** Independent percent chance for this entry. 1 means 1%, 50 means 50%, and 100 is guaranteed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop",
+		meta = (ClampMin = "0.0", ClampMax = "100.0", DisplayName = "Drop Chance (%)"))
+	float DropChancePercent = 100.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drop", meta = (ClampMin = "0"))
 	int32 MinQuantity = 1;
@@ -191,7 +184,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Phase|Skills")
 	TArray<FReditusEnemySkillEntry> Skills;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Phase|AI")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Phase|AI", meta = (ReditusEnemyCatalog = "DT_EnemyAIProfiles"))
+	FDataTableRowHandle AIProfile;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Phase|AI")
 	FName AIProfileID = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Phase|AI")
@@ -203,9 +199,10 @@ public:
 	/** Empty uses the phase component's default notification sound. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Notification")
 	TSoftObjectPtr<USoundBase> NotificationSound;
-	/** Optional charged skill, selected through the existing skill/target/MP pipeline. ID takes priority over class. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge")
-	FName SpecialSkillID = NAME_None;
+	/** Optional charged skill. Uses the normal skill, target, and MP rules. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge", meta = (ReditusEnemyCatalog = "DT_Skills"))
+	FDataTableRowHandle SpecialSkill;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Phase|Charge", meta=(MetaClass="/Script/Engine.Actor", BlueprintBaseOnly="true", AllowAbstract="false"))
 	FSoftClassPath SpecialSkillClass;
 	/** Number of this enemy's upcoming turns until the special skill is ready. Never counts other units' turns. */
@@ -296,7 +293,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Affinity")
 	TArray<FSoftClassPath> LegacyStatusImmunityClasses;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Affinity")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Affinity", meta = (ReditusEnemyCatalog = "DT_Buffs"))
+	TArray<FDataTableRowHandle> StatusImmunities;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Affinity", meta = (HideFromDataTableEditorColumn))
 	TArray<FName> StatusImmunityIDs;
 
 	// ============================================================
@@ -318,7 +318,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat")
 	bool bCanUseAMP = true;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat", meta = (ReditusEnemyCatalog = "DT_Projectiles"))
+	FDataTableRowHandle Projectile;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Combat", meta = (HideFromDataTableEditorColumn))
 	FName ProjectileID = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat",
@@ -332,11 +335,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills")
 	TArray<FReditusEnemySkillEntry> Skills;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI", meta = (ReditusEnemyCatalog = "DT_EnemyAIProfiles"))
 	FDataTableRowHandle AIProfile;
 
 	// Serialized for existing rows. The editor migration fills AIProfile from this name.
-	UPROPERTY(BlueprintReadWrite, Category = "AI")
+	UPROPERTY(BlueprintReadWrite, Category = "AI", meta = (HideFromDataTableEditorColumn))
 	FName AIProfileID = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI")
@@ -366,6 +369,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rewards")
 	TArray<FReditusEnemyDropEntry> Drops;
 
+	/** Use these drops even when the list is empty. An unconfigured row can still use the enemy class's drops. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rewards")
+	bool bOverrideLegacyDrops = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rewards")
 	FName LootTableID = NAME_None;
 
@@ -380,7 +387,10 @@ public:
 	// RECRUITMENT / ROBOTS
 	// ============================================================
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recruitment")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recruitment", meta = (ReditusEnemyCatalog = "DT_PartyMembers"))
+	FDataTableRowHandle RecruitedUnit;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Recruitment", meta = (HideFromDataTableEditorColumn))
 	FName RecruitedUnitID = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recruitment",

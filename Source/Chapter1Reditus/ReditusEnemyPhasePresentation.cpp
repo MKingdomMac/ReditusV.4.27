@@ -1,4 +1,5 @@
 #include "ReditusEnemyPhaseComponent.h"
+#include "Data/ReditusEnemyRows.h"
 #include "UI/ReditusBattleHUDPresenterComponent.h"
 #include "UI/ReditusBattleHUDWidget.h"
 #include "Components/SceneComponent.h"
@@ -20,14 +21,15 @@ namespace
     }
     FString SkillTitle(const FReditusEnemySkillEntry& Skill)
     {
-        if (!Skill.SkillID.IsNone())
+        const FName SkillName=ReditusEnemyRows::ResolveSkillName(Skill.Skill);
+        if (!SkillName.IsNone())
         {
-            auto* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Skills.DT_Skills"));
-            const uint8* Row=Table ? Table->FindRowUnchecked(Skill.SkillID) : nullptr;
+            const auto* Table=Skill.Skill.DataTable;
+            const uint8* Row=Table->FindRowUnchecked(SkillName);
             if (Row) for (TFieldIterator<FTextProperty> It(Table->GetRowStruct());It;++It)
                 if (It->GetName().StartsWith(TEXT("DisplayName")))
                     return It->GetPropertyValue_InContainer(Row).ToString();
-            return Skill.SkillID.ToString();
+            return SkillName.ToString();
         }
         UClass* Class=Skill.LegacySkillClass.TryLoadClass<AActor>();
         const auto* Title=Class ? FindFProperty<FTextProperty>(Class,TEXT("title")) : nullptr;
@@ -60,9 +62,9 @@ void UReditusEnemyPhaseComponent::BeginPhasePresentation(const FReditusEnemyPhas
         Changes+=(Changes.IsEmpty() ? TEXT("") : TEXT("; "))+FString(TEXT("skills changed"));
     if (!Phase.AIProfileID.IsNone() || !Phase.SpecialBehaviorClass.IsNull())
         Changes+=(Changes.IsEmpty() ? TEXT("") : TEXT("; "))+FString(TEXT("changes tactics"));
-    if (!Phase.SpecialSkillID.IsNone() || !Phase.SpecialSkillClass.IsNull())
+    if (!ReditusEnemyRows::ResolveSkillName(Phase.SpecialSkill).IsNone() || !Phase.SpecialSkillClass.IsNull())
     {
-        PendingSpecialSkill.SkillID=Phase.SpecialSkillID;
+        PendingSpecialSkill.Skill=Phase.SpecialSkill;
         PendingSpecialSkill.LegacySkillClass=Phase.SpecialSkillClass;
         PendingSpecialSkill.Weight=1.f;
         const int32 Delay=FMath::Clamp(Phase.SpecialSkillDelayTurns,1,99);
@@ -107,7 +109,8 @@ bool UReditusEnemyPhaseComponent::GetReadySpecialSkill(FReditusEnemySkillEntry& 
 bool UReditusEnemyPhaseComponent::NotifyActionExecuting(FName SkillID,TSubclassOf<AActor> SkillClass)
 {
     if (!IsSpecialSkillReady()) return false;
-    const bool bMatches=!PendingSpecialSkill.SkillID.IsNone() ? SkillID==PendingSpecialSkill.SkillID :
+    const FName PendingName=ReditusEnemyRows::ResolveSkillName(PendingSpecialSkill.Skill);
+    const bool bMatches=!PendingName.IsNone() ? SkillID==PendingName :
         SkillClass && FSoftClassPath(SkillClass.Get())==PendingSpecialSkill.LegacySkillClass;
     if (!bMatches) return false;
     CancelSpecialSkill(); return true;

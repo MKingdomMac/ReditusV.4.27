@@ -5,6 +5,7 @@
 #include "../../UI/ReditusBattleHUDWidget.h"
 #include "../../ATB/ReditusATBComponent.h"
 #include "../../ReditusEnemyPhaseComponent.h"
+#include "../../Data/ReditusEnemyRows.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -102,7 +103,7 @@ bool FReditusEscapeIntegrationTest::RunTest(const FString& Parameters)
     auto* Phases=Enemy->FindComponentByClass<UReditusEnemyPhaseComponent>();
     if (!TestNotNull(TEXT("Enemy phase component"),Phases)) return false;
     FReditusEnemyDefinition Definition;FReditusEnemyPhase Phase;
-    Phase.Trigger=EReditusEnemyPhaseTrigger::Custom;Phase.PhaseID=TEXT("Charge");Phase.SpecialSkillID=TEXT("Fire3");Phase.SpecialSkillDelayTurns=1;
+    Phase.Trigger=EReditusEnemyPhaseTrigger::Custom;Phase.PhaseID=TEXT("Charge");Phase.SpecialSkill=ReditusEnemyRows::MakeSkillHandle(TEXT("Fire3"));Phase.SpecialSkillDelayTurns=1;
     Definition.Phases={Phase};Phases->InitializeFromEnemyDefinition(Definition);Phases->TriggerCustomPhase(TEXT("Charge"));Phases->NotifyTurnStarted(1);
     FindFProperty<FIntProperty>(Enemy->GetClass(),TEXT("currentMP"))->SetPropertyValue_InContainer(Enemy,9999);
     FReditusATBAction EnemyAction; EnemyAction.Unit=Enemy; EnemyAction.Targets={Player};EnemyAction.Kind=EReditusATBActionKind::Skill;EnemyAction.ActionID=TEXT("Fire3");

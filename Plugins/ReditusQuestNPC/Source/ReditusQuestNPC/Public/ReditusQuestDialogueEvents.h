@@ -32,6 +32,11 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Objective Event", meta=(ClampMin="1", DisplayName="Amount", EditCondition="Action == EReditusQuestAction::ReportObjectiveEvent", EditConditionHides))
     int32 Progress = 1;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Objective Event", meta=(EditCondition="Action == EReditusQuestAction::ReportObjectiveEvent", EditConditionHides))
+    bool TurnInWhenReady = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest Scene", meta=(EditCondition="Action == EReditusQuestAction::PlayQuestScene", EditConditionHides))
+    FReditusQuestSequence Scene;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Saved Choice", meta=(EditCondition="Action == EReditusQuestAction::RecordChoice", EditConditionHides)) FName ChoiceID;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Saved Choice", meta=(EditCondition="Action == EReditusQuestAction::RecordChoice", EditConditionHides)) FName OptionID;
@@ -61,6 +66,8 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest Condition")
     EReditusQuestState RequiredState = EReditusQuestState::Active;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest Condition", meta=(ToolTip="Match other known states instead of Required State."))
+    bool InvertState = false;
 
     virtual bool IsConditionMet_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor) override;
 };

@@ -857,11 +857,15 @@ namespace ReditusBlueprintRepair
 #include "ReditusNegotiationRepair.inl"
 #include "ReditusConfusionRepair.inl"
 
+void RegisterReditusEnemyRowPickers();
+void UnregisterReditusEnemyRowPickers();
+
 class FReditusBlueprintRepairEditorModule : public IModuleInterface
 {
 public:
     virtual void StartupModule() override
     {
+        RegisterReditusEnemyRowPickers();
         Command = IConsoleManager::Get().RegisterConsoleCommand(TEXT("Reditus.RepairCharactersAndVictory"),
             TEXT("Repair the Reditus Characters screen, EXP bar and victory flow."),
             FConsoleCommandDelegate::CreateStatic(&ReditusBlueprintRepair::Repair), ECVF_Default);
@@ -869,6 +873,7 @@ public:
 
     virtual void ShutdownModule() override
     {
+        UnregisterReditusEnemyRowPickers();
         if (Command)
         {
             IConsoleManager::Get().UnregisterConsoleObject(Command);

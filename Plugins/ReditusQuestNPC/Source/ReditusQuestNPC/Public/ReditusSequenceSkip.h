@@ -10,8 +10,11 @@
 class ALevelSequenceActor;
 class APlayerController;
 class UMovieSceneSequencePlayer;
+class UBorder;
+class UImage;
 class UTextBlock;
 class UProgressBar;
+class UTexture2D;
 class IInputProcessor;
 struct FKey;
 
@@ -25,11 +28,15 @@ class REDITUSQUESTNPC_API UReditusSequenceSkipNotice : public UUserWidget
 public:
     void SetMessage(const FText& Message);
     void SetProgress(float Progress);
+    void SetPrompt(const FText& Binding, UTexture2D* Glyph);
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
 private:
     FText Notice;
     UPROPERTY(Transient) UTextBlock* Caption = nullptr;
+    UPROPERTY(Transient) UImage* PromptGlyph = nullptr;
+    UPROPERTY(Transient) UBorder* PromptKeycap = nullptr;
+    UPROPERTY(Transient) UTextBlock* PromptKey = nullptr;
     UPROPERTY(Transient) UProgressBar* ProgressBar = nullptr;
     float HoldProgress = -1.f;
 };
@@ -48,6 +55,10 @@ public:
 
     bool Configure(ALevelSequenceActor* Actor, bool AllowSkip, FReditusSequenceSkipHandoff Handoff);
     bool HasActiveSequence() const;
+    bool CanSkipActiveSequence() const { return bAllowSkip && OnSkipped.IsBound() && HasActiveSequence(); }
+    bool IsUsingGamepad() const;
+    void ObserveInputDevice(bool bGamepad);
+    UTexture2D* GetSkipGlyph();
     UMovieSceneSequencePlayer* FindSequencePlayer(APlayerController* Controller) const;
     void ObserveDialogue(UUserWidget* Dialogue, bool PlaySequenceCue);
     void DialogueContinueRequested(UUserWidget* Dialogue);
@@ -60,6 +71,7 @@ public:
     bool IsAutoAdvanceEnabled(UMovieSceneSequencePlayer* Player) const;
 
 private:
+    bool HasGameInputFocus() const;
     bool CanCapture() const;
     bool BeginAttempt();
     void ClearSequence();
@@ -67,7 +79,7 @@ private:
     bool ShowSkipPrompt();
     void ShowHoldProgress(float Progress);
     void HideHoldProgress();
-    void DismissSequenceDialogue();
+    void DismissSequenceDialogue(APlayerController* Controller);
     void RestoreGameplayInput();
     void RegisterInput();
     void UpdateDialogueContinuation();
@@ -80,6 +92,7 @@ private:
     UPROPERTY(Transient) UMovieSceneSequencePlayer* SequencePlayer = nullptr;
     UPROPERTY(Transient) FReditusSequenceSkipHandoff OnSkipped;
     UPROPERTY(Transient) UReditusSequenceSkipNotice* NoticeWidget = nullptr;
+    UPROPERTY(Transient) UTexture2D* TriggerGlyph = nullptr;
     TSharedPtr<IInputProcessor> InputProcessor;
     TWeakObjectPtr<UMovieSceneSequencePlayer> AutoSequence;
     TWeakObjectPtr<UWorld> AutoWorld;
@@ -106,6 +119,9 @@ private:
     bool bMouseHeld = false;
     bool bNeedTriggerRelease = false;
     bool bStopped = false;
+    bool bHasObservedDevice = false;
+    bool bUsingGamepad = false;
+    bool bTriedLoadingTriggerGlyph = false;
     float LastTriggerValue = 0;
     double HeldSeconds = 0;
     double NoticeSeconds = 0;

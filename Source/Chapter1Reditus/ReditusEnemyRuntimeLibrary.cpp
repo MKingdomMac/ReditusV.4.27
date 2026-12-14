@@ -1,4 +1,7 @@
 #include "ReditusEnemyRuntimeLibrary.h"
+#include "Data/ReditusEnemyRows.h"
+#include "Data/ReditusProjectileLibrary.h"
+#include "ReditusTableBuffLibrary.h"
 #include "ReditusEnemyPhaseComponent.h"
 #include "ATB/ReditusATBComponent.h"
 #include "Engine/DataTable.h"
@@ -136,6 +139,39 @@ bool UReditusEnemyRuntimeLibrary::IsEncounterElite(AActor* Encounter,UDataTable*
 void UReditusEnemyRuntimeLibrary::InitializeDefinitionRuntime(AActor* Enemy,const FReditusEnemyDefinition& Definition)
 {
     if (!IsValid(Enemy)) return;
+    if (const auto* Projectile = FindFProperty<FClassProperty>(Enemy->GetClass(), TEXT("projectile")))
+    {
+        FReditusProjectileSettings Settings;
+        UClass* ProjectileClass = nullptr;
+        if (ReditusEnemyRows::ResolveName(Definition.Projectile, TEXT("DT_Projectiles"), NAME_None) != NAME_None &&
+            UReditusProjectileLibrary::ReadDefinition(Definition.Projectile.DataTable,
+                Definition.Projectile.RowName, Settings))
+        {
+            ProjectileClass = Settings.Class;
+        }
+        if (!ProjectileClass) ProjectileClass = Definition.LegacyProjectileClass.TryLoadClass<AActor>();
+        if (ProjectileClass && ProjectileClass->IsChildOf(Projectile->MetaClass))
+            Projectile->SetObjectPropertyValue_InContainer(Enemy, ProjectileClass);
+    }
+    const auto* Immunities = FindFProperty<FArrayProperty>(Enemy->GetClass(), TEXT("Immunities"));
+    if (const auto* BuffClass = Immunities ? CastField<FClassProperty>(Immunities->Inner) : nullptr)
+    {
+        auto& LegacyImmunities = *Immunities->ContainerPtrToValuePtr<TArray<UClass*>>(Enemy);
+        for (const auto& LegacyClass : Definition.LegacyStatusImmunityClasses)
+        {
+            UClass* Class = LegacyClass.TryLoadClass<AActor>();
+            if (Class && Class->IsChildOf(BuffClass->MetaClass)) LegacyImmunities.AddUnique(Class);
+        }
+        for (const auto& Handle : Definition.StatusImmunities)
+        {
+            if (ReditusEnemyRows::ResolveName(Handle, TEXT("DT_Buffs"), NAME_None).IsNone()) continue;
+            if (const auto* Buff = Handle.GetRow<FReditusTableBuffRow>(TEXT("Enemy status immunity")))
+            {
+                UClass* Class = (Buff->LegacyImmunityClass.IsNull() ? Buff->LegacyEffectClass : Buff->LegacyImmunityClass).LoadSynchronous();
+                if (Class && Class->IsChildOf(BuffClass->MetaClass)) LegacyImmunities.AddUnique(Class);
+            }
+        }
+    }
     if (auto* Flag=FindFProperty<FBoolProperty>(Enemy->GetClass(),TEXT("IsElite")))
         Flag->SetPropertyValue_InContainer(Enemy,Definition.bIsElite || Flag->GetPropertyValue_InContainer(Enemy));
     if (auto* Phases=Enemy->FindComponentByClass<UReditusEnemyPhaseComponent>()) Phases->InitializeFromEnemyDefinition(Definition);

@@ -1,7 +1,9 @@
 #include "CoreMinimal.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../ReditusEnemyRuntimeLibrary.h"
+#include "../../ReditusDataLibrary.h"
 #include "../../ReditusEnemyPhaseComponent.h"
+#include "../../Data/ReditusEnemyRows.h"
 #include "../../Overworld/ReditusEliteAuraComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -17,6 +19,60 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/Script.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEnemyRowReferencesTest, "Reditus.Enemies.Runtime.RowReferences",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusEnemyRowReferencesTest::RunTest(const FString& Parameters)
+{
+    auto* Skills = LoadObject<UDataTable>(nullptr, *ReditusEnemyRows::CatalogPath(TEXT("DT_Skills")));
+    auto* Items = LoadObject<UDataTable>(nullptr, *ReditusEnemyRows::CatalogPath(TEXT("DT_UsableItems")));
+    if (!TestNotNull(TEXT("Skill catalog"), Skills) || !TestNotNull(TEXT("Usable-item catalog"), Items)) return false;
+
+    FReditusEnemyDefinition Authored;
+    auto& Skill = Authored.Skills.AddDefaulted_GetRef();
+    Skill.Skill.DataTable = Skills;
+    Skill.Skill.RowName = TEXT("BlackSpray");
+    Skill.Weight = 2.5f;
+    auto& Phase = Authored.Phases.AddDefaulted_GetRef();
+    Phase.SpecialSkill = Skill.Skill;
+    Phase.Skills.Add(Skill);
+    auto& Drop = Authored.Drops.AddDefaulted_GetRef();
+    Drop.Item.DataTable = Items;
+    Drop.Item.RowName = TEXT("FecalMatter");
+    Drop.DropChancePercent = 1.f;
+    Drop.MinQuantity = 2;
+    Drop.MaxQuantity = 4;
+
+    auto* Enemies = NewObject<UDataTable>();
+    Enemies->RowStruct = FReditusEnemyDefinition::StaticStruct();
+    const FName EnemyName(TEXT("RowReferenceTest"));
+    Enemies->AddRow(EnemyName, Authored);
+    FReditusEnemyDefinition Loaded;
+    if (!TestTrue(TEXT("Enemy definition lookup"), UReditusDataLibrary::GetEnemyDefinition(Enemies, EnemyName, Loaded))) return false;
+    TestEqual(TEXT("Base skill uses the row handle"), UReditusEnemyRuntimeLibrary::GetEnemySkillRowName(Loaded.Skills[0]), FName(TEXT("BlackSpray")));
+    TestEqual(TEXT("Phase skill uses the row handle"), ReditusEnemyRows::ResolveSkillName(Loaded.Phases[0].Skills[0].Skill), FName(TEXT("BlackSpray")));
+    TestEqual(TEXT("Charged skill uses the row handle"), ReditusEnemyRows::ResolveSkillName(Loaded.Phases[0].SpecialSkill), FName(TEXT("BlackSpray")));
+    TestEqual(TEXT("Relative skill weight is preserved"), Loaded.Skills[0].Weight, 2.5f);
+    TestEqual(TEXT("Item lookup uses the selected row"), Loaded.Drops[0].Item.RowName, FName(TEXT("FecalMatter")));
+    EReditusEnemyDropType Kind;
+    TestTrue(TEXT("Drop routes to the usable item inventory"),
+        ReditusEnemyRows::ResolveItemKind(Loaded.Drops[0].Item, Kind) && Kind == EReditusEnemyDropType::UsableItem);
+
+    const FRandomStream Random(42);
+    TestEqual(TEXT("A 2% roll misses a 1% drop"), ReditusEnemyRows::RollDropQuantity(Drop, .02f, Random), 0);
+    TestTrue(TEXT("A winning roll observes the quantity bounds"),
+        FMath::IsWithinInclusive(ReditusEnemyRows::RollDropQuantity(Drop, .005f, Random), 2, 4));
+    Drop.DropChancePercent = 100.f;
+    TestTrue(TEXT("A 100% drop is guaranteed"), ReditusEnemyRows::RollDropQuantity(Drop, 1.f, Random) >= 2);
+
+    FReditusEnemySkillEntry WrongCatalog;
+    WrongCatalog.Skill = Drop.Item;
+    TArray<FReditusEnemySkillEntry> InvalidSkills{WrongCatalog};
+    ReditusEnemyRows::ValidateSkillWeights(InvalidSkills);
+    TestEqual(TEXT("Invalid skill catalog cannot create an extra normal attack"), InvalidSkills[0].Weight, 0.f);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEnemyExperienceTest,"Reditus.Enemies.Runtime.LevelExperience",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
@@ -53,11 +109,11 @@ bool FReditusEnemyPhasesRuntimeTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("Enemy class exposes elite flag"),Elite)) return false;
     Elite->SetPropertyValue_InContainer(Enemy,false);
     FReditusEnemyDefinition Definition;Definition.ElementAffinity.Add(EReditusElementAffinity::Fire,EReditusElementResponse::Weak);
-    FReditusEnemySkillEntry Original;Original.SkillID=TEXT("DoubleHit");Original.Weight=1.f;Definition.Skills.Add(Original);
+    FReditusEnemySkillEntry Original;Original.Skill=ReditusEnemyRows::MakeSkillHandle(TEXT("DoubleHit"));Original.Weight=1.f;Definition.Skills.Add(Original);
     FReditusEnemyPhase HP;HP.PhaseID=TEXT("Harden");HP.Trigger=EReditusEnemyPhaseTrigger::HPBelowPercent;HP.TriggerValue=50;
     HP.ElementAffinityOverride.Add(EReditusElementAffinity::Fire,EReditusElementResponse::Resist);
     HP.SkillMode=EReditusEnemyPhaseSkillMode::Replace;
-    FReditusEnemySkillEntry Next;Next.SkillID=TEXT("Fire3");Next.Weight=2.f;HP.Skills.Add(Next);
+    FReditusEnemySkillEntry Next;Next.Skill=ReditusEnemyRows::MakeSkillHandle(TEXT("Fire3"));Next.Weight=2.f;HP.Skills.Add(Next);
     FReditusEnemyPhase Stagger;Stagger.Trigger=EReditusEnemyPhaseTrigger::StaggerCountAtLeast;Stagger.TriggerValue=2;Stagger.PhaseID=TEXT("BrokenTwice");
     FReditusEnemyPhase Turn;Turn.Trigger=EReditusEnemyPhaseTrigger::TurnNumberAtLeast;Turn.TriggerValue=3;Turn.PhaseID=TEXT("ThirdTurn");
     FReditusEnemyPhase Custom;Custom.Trigger=EReditusEnemyPhaseTrigger::Custom;Custom.PhaseID=TEXT("Scripted");
@@ -164,7 +220,7 @@ bool FReditusEnemyPhaseSkillPoolTest::RunTest(const FString& Parameters)
     FReditusEnemySkillEntry Old;Old.LegacySkillClass=FSoftClassPath(Legacy);Old.Weight=1.f;Definition.Skills={Old};
     FReditusEnemyPhase Phase;Phase.Trigger=EReditusEnemyPhaseTrigger::HPBelowPercent;Phase.TriggerValue=50;
     Phase.SkillMode=EReditusEnemyPhaseSkillMode::Add;
-    FReditusEnemySkillEntry Added;Added.SkillID=TEXT("Fire3");Added.Weight=1.f;Phase.Skills={Added};Definition.Phases={Phase};
+    FReditusEnemySkillEntry Added;Added.Skill=ReditusEnemyRows::MakeSkillHandle(TEXT("Fire3"));Added.Weight=1.f;Phase.Skills={Added};Definition.Phases={Phase};
     Phases->InitializeFromEnemyDefinition(Definition);Phases->NotifyHPChanged(40,100);
     int32 IDs=0,Classes=0;
     for (int32 I=0;I<128;++I)
@@ -191,7 +247,7 @@ bool FReditusEnemyPhaseSkillPoolTest::RunTest(const FString& Parameters)
     TestNull(TEXT("Regular attack reaches the Blueprint fallback"),Current->GetObjectPropertyValue_InContainer(LegacyArgs.GetStructMemory()));
 
     // A charge also works with KeepCurrentSkills; selecting/previewing it is not execution.
-    Phase.SkillMode=EReditusEnemyPhaseSkillMode::KeepCurrent;Phase.SpecialSkillID=TEXT("Fire3");
+    Phase.SkillMode=EReditusEnemyPhaseSkillMode::KeepCurrent;Phase.SpecialSkill=ReditusEnemyRows::MakeSkillHandle(TEXT("Fire3"));
     Phase.SpecialSkillDelayTurns=2;Phase.ElementAffinityOverride.Add(EReditusElementAffinity::Fire,EReditusElementResponse::Absorb);
     Definition.Phases={Phase};Phases->InitializeFromEnemyDefinition(Definition);Phases->NotifyHPChanged(40,100);
     TestTrue(TEXT("Combined phase announces weaknesses and charge"),Phases->LastNotification.ToString().Contains(TEXT("Weaknesses changed")) && Phases->LastNotification.ToString().Contains(TEXT("building power")));
@@ -224,7 +280,7 @@ bool FReditusEnemyPhaseSkillPoolTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Multi-hit callback cannot consume twice"),Phases->NotifyActionExecuting(ChargedID,nullptr));
     TestEqual(TEXT("Completion clears charge countdown"),Phases->SpecialSkillTurnsRemaining,0);
     TestEqual(TEXT("Charged ID restores the preexisting legacy pool"),OriginalLegacy.Num(),2);
-    Phase.SpecialSkillID=NAME_None;Phase.SpecialSkillClass=FSoftClassPath(Legacy);Phase.SpecialSkillDelayTurns=1;
+    Phase.SpecialSkill=FDataTableRowHandle();Phase.SpecialSkillClass=FSoftClassPath(Legacy);Phase.SpecialSkillDelayTurns=1;
     Definition.Phases={Phase};Phases->InitializeFromEnemyDefinition(Definition);Phases->NotifyHPChanged(40,100);Phases->NotifyTurnStarted(1);
     TestTrue(TEXT("Charged legacy skill uses the existing fallback"),UReditusEnemyRuntimeLibrary::TrySelectPhaseSkill(Enemy,ChargedID) && ChargedID.IsNone());
     FStructOnScope ChargedLegacy(SelectLegacy);Enemy->ProcessEvent(SelectLegacy,ChargedLegacy.GetStructMemory());

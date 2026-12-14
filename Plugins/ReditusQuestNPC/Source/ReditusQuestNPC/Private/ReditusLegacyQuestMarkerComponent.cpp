@@ -1,0 +1,100 @@
+#include "ReditusLegacyQuestMarkerComponent.h"
+
+#include "Components/ChildActorComponent.h"
+#include "Components/WidgetComponent.h"
+#include "Engine/Texture2D.h"
+#include "GameFramework/Actor.h"
+#include "MapIconComponent.h"
+#include "MapQuestMarkerLibrary.h"
+#include "PaperFlipbookComponent.h"
+#include "ReditusQuestCatalog.h"
+#include "ReditusQuestNPCComponent.h"
+#include "ReditusQuestNPCReflection.h"
+#include "ReditusQuestObjectiveComponent.h"
+#include "ReditusQuestSystemTypes.h"
+#include "ReditusStoryQuestLibrary.h"
+
+namespace
+{
+    bool IsLegacyQuestTexture(const UTexture2D* Texture)
+    {
+        if (!Texture) return false;
+        const FString Path = Texture->GetPathName();
+        return Path == TEXT("/MinimapPlugin/Textures/Icons/T_Icon_Quest1.T_Icon_Quest1") ||
+            Path == TEXT("/MinimapPlugin/Textures/Icons/T_Icon_Quest2.T_Icon_Quest2");
+    }
+
+    UClass* LegacyQuestClass(AActor* Owner)
+    {
+        if (auto* QuestClass = Cast<UClass>(ReditusQuestNPCReflection::ReadObject(Owner, TEXT("Quest"))))
+            return QuestClass;
+        if (const auto* QuestActor = Cast<UChildActorComponent>(
+            ReditusQuestNPCReflection::ReadObject(Owner, TEXT("QuestActor"))))
+            return QuestActor->GetChildActorClass();
+        return nullptr;
+    }
+}
+
+void UReditusLegacyQuestMarkerComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    AActor* Owner = GetOwner();
+    if (!Owner || Owner->FindComponentByClass<UReditusQuestNPCComponent>() ||
+        Owner->FindComponentByClass<UReditusQuestObjectiveComponent>()) return;
+    TInlineComponentArray<UMapIconComponent*> Icons(Owner);
+    for (auto* Icon : Icons)
+    {
+        if (!IsLegacyQuestTexture(Icon->GetIconTexture())) continue;
+        MapIcon = Icon;
+        Icon->OnIconAppearanceChanged.AddUniqueDynamic(this, &UReditusLegacyQuestMarkerComponent::UpdateMarker);
+        UpdateMarker(Icon);
+        break;
+    }
+}
+
+bool UReditusLegacyQuestMarkerComponent::IsMainQuest() const
+{
+    const auto* Definition = ReditusQuestCatalog::Definition(Quest);
+    if (!Definition)
+    {
+        if (auto* LegacyClass = LegacyQuestClass(GetOwner()))
+        {
+            Definition = ReditusQuestCatalog::Definition(UReditusStoryQuestLibrary::ResolveStoryQuest(LegacyClass));
+        }
+    }
+    return Definition ? Definition->IsMainQuest : MainQuest;
+}
+
+void UReditusLegacyQuestMarkerComponent::UpdateMarker(UMapIconComponent* Icon)
+{
+    if (bApplyingStyle || Icon != MapIcon || !IsValid(Icon)) return;
+    TGuardValue<bool> Updating(bApplyingStyle, true);
+    auto* Style = GetMutableDefault<UMapQuestMarkerStyle>();
+    auto* Texture = Icon->GetIconTexture();
+    if (!IsLegacyQuestTexture(Texture) && Texture != Style->Icon(true) && Texture != Style->Icon(false))
+    {
+        if (HeadMarker) HeadMarker->SetVisibility(false);
+        return;
+    }
+    const bool bMain = IsMainQuest();
+    const bool bVisible = Icon->IsIconVisible();
+    UMapQuestMarkerLibrary::ApplyQuestMapIcon(Icon, bVisible, bMain, FText::FromName(Icon->GetIconTooltipText()));
+    AActor* Owner = GetOwner();
+    if (ShowAboveCharacter && Owner)
+    {
+        FVector Above = Owner->GetActorLocation();
+        if (const auto* Sprite = Owner->FindComponentByClass<UPaperFlipbookComponent>())
+            Above = Sprite->Bounds.Origin + FVector(0, 0, Sprite->Bounds.BoxExtent.Z);
+        else
+            Above.Z += 64.f;
+        HeadMarker = UMapQuestMarkerLibrary::UpdateQuestHead(Owner, HeadMarker, Above, bVisible, bMain);
+    }
+    else if (HeadMarker) HeadMarker->SetVisibility(false);
+}
+
+void UReditusLegacyQuestMarkerComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (MapIcon) MapIcon->OnIconAppearanceChanged.RemoveDynamic(this, &UReditusLegacyQuestMarkerComponent::UpdateMarker);
+    if (HeadMarker) HeadMarker->DestroyComponent();
+    Super::EndPlay(Reason);
+}

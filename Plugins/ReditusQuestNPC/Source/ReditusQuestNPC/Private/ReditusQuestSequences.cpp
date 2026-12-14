@@ -1,5 +1,8 @@
 #include "ReditusQuestSubsystem.h"
+#include "DialogueUserWidget.h"
+#include "ReditusQuestNPCReflection.h"
 #include "ReditusQuestSequenceGate.h"
+#include "ReditusSequenceSkip.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -8,7 +11,25 @@
 #include "LevelSequencePlayer.h"
 #include "Kismet/GameplayStatics.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "TimerManager.h"
 #include "UObject/UnrealType.h"
+
+namespace
+{
+    bool IsSequenceInProgress(const ALevelSequenceActor& Actor)
+    {
+        const auto* Player = Actor.GetSequencePlayer();
+        if (!IsValid(Player)) return false;
+        if (Player->IsPlaying()) return true;
+        if (!Player->IsPaused()) return false;
+        if (!Actor.PlaybackSettings.bPauseAtEnd) return true;
+        const double Position = Player->GetCurrentTime().Time.AsDecimal();
+        const double End = Player->IsReversed() ? Player->GetStartTime().Time.AsDecimal()
+                                                : Player->GetEndTime().Time.AsDecimal();
+        return (Player->IsReversed() ? Position - End : End - Position) > 0.001;
+    }
+}
 
 bool UReditusQuestSubsystem::AreQuestTimersPaused() const
 {
@@ -22,20 +43,7 @@ bool UReditusQuestSubsystem::AreQuestTimersPaused() const
     // a Level Sequence player. Include players started outside the quest runner.
     for (TActorIterator<ALevelSequenceActor> It(World); It; ++It)
     {
-        const auto* Player = It->GetSequencePlayer();
-        // The quest runner already has an authored pause setting for its player.
-        if (!IsValid(Player) || Player == SequencePlayer) continue;
-        if (Player->IsPlaying()) return true;
-        if (!Player->IsPaused()) continue;
-
-        // Dialogue can pause Sequencer mid-scene. Pause at End can also
-        // leave a completed scene paused on its final frame indefinitely.
-        if (!It->PlaybackSettings.bPauseAtEnd) return true;
-        const double Position = Player->GetCurrentTime().Time.AsDecimal();
-        const double End = Player->IsReversed() ? Player->GetStartTime().Time.AsDecimal()
-                                                : Player->GetEndTime().Time.AsDecimal();
-        const double FramesRemaining = Player->IsReversed() ? Position - End : End - Position;
-        if (FramesRemaining > 0.001) return true;
+        if (It->GetSequencePlayer() != SequencePlayer && IsSequenceInProgress(**It)) return true;
     }
     return false;
 }
@@ -62,6 +70,8 @@ void UReditusQuestSubsystem::PumpSequences()
     {
         if (!IsValid(SequencePlayer) || !IsValid(SequenceActor) || SequenceWorld.Get() != World)
             EndSequence(false);
+        else if (SequenceDialogueWidget && !SequenceDialogueWidget->IsInViewport())
+            HandleDialogueRemoved();
         return;
     }
     if (!World || !World->IsGameWorld() || SequenceQueue.Num() == 0) return;
@@ -69,12 +79,12 @@ void UReditusQuestSubsystem::PumpSequences()
     if (SequenceQueue[0].WaitForExploration && (PendingNPCBattles.Num() > 0 || bApplyingNPCAction || HasNPCDialogueOpen()
         || !ReditusQuestSequenceGate::IsExploring(UGameplayStatics::GetPlayerController(World, 0)))) return;
     for (TActorIterator<ALevelSequenceActor> It(World); It; ++It)
-        if (auto* Other = It->GetSequencePlayer())
-            if (Other->IsPlaying() || Other->IsPaused()) return; // Respect existing story playback.
+        if (IsSequenceInProgress(**It)) return;
     ActiveSequence = SequenceQueue[0]; SequenceQueue.RemoveAt(0);
-    SequenceActor = nullptr; bOwnSequenceActor = false;
+    SequenceActor = nullptr; bOwnSequenceActor = false; bOpenedSequenceDialogue = false;
     if (!ActiveSequence.PlacedActorTag.IsNone())
     {
+        const auto* Expected = ActiveSequence.Sequence.LoadSynchronous();
         int32 Matches = 0;
         for (TActorIterator<ALevelSequenceActor> It(World); It; ++It)
             if (It->ActorHasTag(ActiveSequence.PlacedActorTag)) { SequenceActor = *It; ++Matches; }
@@ -83,8 +93,8 @@ void UReditusQuestSubsystem::PumpSequences()
         if (SequenceActor)
         {
             SequencePlayer = SequenceActor->GetSequencePlayer();
-            if (!SequencePlayer || SequencePlayer->IsPlaying() || SequencePlayer->IsPaused()
-                || (!ActiveSequence.Sequence.IsNull() && SequenceActor->GetSequence() != ActiveSequence.Sequence.LoadSynchronous()))
+            if (!SequencePlayer || IsSequenceInProgress(*SequenceActor)
+                || (!ActiveSequence.Sequence.IsNull() && (!Expected || SequenceActor->GetSequence() != Expected)))
             { SequenceActor = nullptr; SequencePlayer = nullptr; }
         }
     }
@@ -109,6 +119,9 @@ void UReditusQuestSubsystem::PumpSequences()
     // Publish through the actual controller member used by the approved dialogue
     // presentation, without changing that widget or invoking legacy quest logic.
     if (auto* PC = UGameplayStatics::GetPlayerController(World, 0))
+    {
+        if (ActiveSequence.MovePlayerBeforePlayback)
+            if (auto* Pawn = PC->GetPawn()) Pawn->SetActorLocation(ActiveSequence.PlayerLocation, false, nullptr, ETeleportType::TeleportPhysics);
         if (auto* Property = FindFProperty<FObjectPropertyBase>(PC->GetClass(), TEXT("Current Sequence ")))
             if (SequenceActor->IsA(Property->PropertyClass))
             {
@@ -116,19 +129,80 @@ void UReditusQuestSubsystem::PumpSequences()
                 SequenceContextController = PC;
                 Property->SetObjectPropertyValue_InContainer(PC, SequenceActor);
             }
+    }
     SequencePlayer->OnFinished.AddUniqueDynamic(this, &UReditusQuestSubsystem::SequenceFinished);
     SequencePlayer->OnStop.AddUniqueDynamic(this, &UReditusQuestSubsystem::SequenceStopped);
+    if (ActiveSequence.Dialogue)
+        UReditusSequenceSkipLibrary::ConfigureLevelSequenceSkipping(World, SequenceActor, {}, false);
     SequencePlayer->Play();
 }
 
+bool UReditusQuestSubsystem::PlayQuestSceneDialogue(ULevelSequencePlayer* Player)
+{
+    auto* System = IsValid(Player) ? GetQuestSystem(Player->GetPlaybackContext()) : nullptr;
+    return System && System->OpenSequenceDialogue(Player);
+}
+
+bool UReditusQuestSubsystem::OpenSequenceDialogue(ULevelSequencePlayer* Player)
+{
+    if (Player != SequencePlayer || bEndingSequence || bOpenedSequenceDialogue || !ActiveSequence.Dialogue) return false;
+    auto* Controller = UGameplayStatics::GetPlayerController(SequenceWorld.Get(), 0);
+    if (!IsValid(Controller) || !Controller->IsLocalController()) return false;
+    auto* Class = LoadClass<UDialogueUserWidget>(nullptr, TEXT("/DialoguePlugin/UI/DemoDialogueWidget.DemoDialogueWidget_C"));
+    auto* Widget = Class ? CreateWidget<UDialogueUserWidget>(Controller, Class) : nullptr;
+    if (!Widget || !ReditusQuestNPCReflection::WriteObject(Widget, TEXT("InDialogue"), ActiveSequence.Dialogue)
+        || !ReditusQuestNPCReflection::BindDialogueRemoved(Widget, this, true)) return false;
+
+    bOpenedSequenceDialogue = true;
+    SequenceDialogueWidget = Widget;
+    Player->Pause();
+    Widget->AddToViewport(50);
+    return true;
+}
+
+void UReditusQuestSubsystem::CloseSequenceDialogue(bool RemoveWidget)
+{
+    if (!SequenceDialogueWidget) return;
+    auto* Widget = SequenceDialogueWidget;
+    SequenceDialogueWidget = nullptr;
+    ReditusQuestNPCReflection::BindDialogueRemoved(Widget, this, false);
+    if (RemoveWidget && Widget->IsInViewport()) Widget->RemoveFromParent();
+}
+
+void UReditusQuestSubsystem::HandleDialogueRemoved()
+{
+    if (!SequenceDialogueWidget || bEndingSequence) return;
+    CloseSequenceDialogue(false);
+    if (IsValid(SequencePlayer) && SequencePlayer->IsPaused()) SequencePlayer->Play();
+}
+
+void UReditusQuestSubsystem::HandleDialogueRemovedWithResult(uint8 RecruitmentEvents)
+{
+    (void)RecruitmentEvents;
+    HandleDialogueRemoved();
+}
+
 void UReditusQuestSubsystem::SequenceFinished() { EndSequence(true); }
-void UReditusQuestSubsystem::SequenceStopped() { EndSequence(false); }
+void UReditusQuestSubsystem::SequenceStopped()
+{
+    auto* World = SequenceWorld.Get();
+    if (!World) { EndSequence(false); return; }
+    // UE 4.27 emits OnStop immediately before OnFinished at the natural end.
+    const TWeakObjectPtr<ULevelSequencePlayer> StoppedPlayer(SequencePlayer);
+    World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, StoppedPlayer]()
+    {
+        if (IsValid(SequencePlayer) && SequencePlayer == StoppedPlayer.Get()
+            && !SequencePlayer->IsPlaying() && !SequencePlayer->IsPaused()) EndSequence(false);
+    }));
+}
 
 void UReditusQuestSubsystem::EndSequence(bool Completed)
 {
     if (bEndingSequence || !SequencePlayer) return;
     TGuardValue<bool> Guard(bEndingSequence, true);
     const auto Finished = ActiveSequence;
+    Completed = Completed && (!Finished.Dialogue || (bOpenedSequenceDialogue && !SequenceDialogueWidget));
+    CloseSequenceDialogue();
     auto* PreviousPlayer = SequencePlayer; auto* PreviousActor = SequenceActor;
     const bool Owned = bOwnSequenceActor;
     SequencePlayer = nullptr; SequenceActor = nullptr; bOwnSequenceActor = false;
@@ -147,5 +221,8 @@ void UReditusQuestSubsystem::EndSequence(bool Completed)
     if (Owned && IsValid(PreviousActor)) PreviousActor->SetLifeSpan(0.01f);
     if (Completed && !Finished.CompletionTargetID.IsNone())
         ReportQuestEvent(EReditusQuestObjectiveKind::Custom, Finished.CompletionTargetID, FName(*FGuid::NewGuid().ToString()), 1);
+    if (Completed && !Finished.StartQuestOnCompletion.IsNull()) StartQuest(Finished.StartQuestOnCompletion);
+    if (Completed && !Finished.TurnInQuestOnCompletion.IsNull())
+        Completed = TurnInDialogueQuest(Finished.TurnInQuestOnCompletion, UGameplayStatics::GetPlayerController(GetGameInstance(), 0));
     OnQuestSequenceFinished.Broadcast(Finished, Completed);
 }

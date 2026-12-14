@@ -274,8 +274,8 @@ const uint8* UReditusEnemyCombatAIComponent::FindEnemyDefinition() const
 
 const FReditusEnemyAIProfile* UReditusEnemyCombatAIComponent::FindProfile() const
 {
-    if (!PhaseAIProfileID.IsNone() && IsValid(ProfileTable) && ProfileTable->GetRowStruct()==FReditusEnemyAIProfile::StaticStruct())
-        if (const auto* Phase=ProfileTable->FindRow<FReditusEnemyAIProfile>(PhaseAIProfileID,TEXT("Enemy phase AI profile"),false)) return Phase;
+    if (!PhaseAIProfile.IsNull())
+        if (const auto* Phase = PhaseAIProfile.GetRow<FReditusEnemyAIProfile>(TEXT("Enemy phase AI profile"))) return Phase;
     const AActor* Enemy = GetOwner();
     if (!IsValid(Enemy)) return nullptr;
     const uint8* RowData = FindEnemyDefinition();
@@ -315,13 +315,22 @@ const FReditusEnemyAIProfile* UReditusEnemyCombatAIComponent::FindProfile() cons
 
 void UReditusEnemyCombatAIComponent::SetPhaseAIProfile(FName ProfileID)
 {
-    if (!ProfileID.IsNone() && (!IsValid(ProfileTable) || ProfileTable->GetRowStruct()!=FReditusEnemyAIProfile::StaticStruct() ||
-        !ProfileTable->FindRow<FReditusEnemyAIProfile>(ProfileID,TEXT("Enemy phase AI profile"),false)))
+    FDataTableRowHandle Profile;
+    Profile.RowName = ProfileID;
+    if (!ProfileID.IsNone()) Profile.DataTable = ProfileTable;
+    SetPhaseAIProfileRow(Profile);
+}
+
+void UReditusEnemyCombatAIComponent::SetPhaseAIProfileRow(const FDataTableRowHandle& Profile)
+{
+    if (!Profile.IsNull() && (!IsValid(Profile.DataTable) || Profile.DataTable->GetRowStruct() != FReditusEnemyAIProfile::StaticStruct() ||
+        !Profile.DataTable->FindRow<FReditusEnemyAIProfile>(Profile.RowName, TEXT("Enemy phase AI profile"), false)))
     {
-        UE_LOG(LogTemp,Warning,TEXT("Enemy phase AI profile %s was not found; preserving the current profile."),*ProfileID.ToString());
+        UE_LOG(LogTemp,Warning,TEXT("Enemy phase AI profile %s was not found; preserving the current profile."),*Profile.RowName.ToString());
         return;
     }
-    PhaseAIProfileID=ProfileID;
+    PhaseAIProfile = Profile;
+    PhaseAIProfileID = Profile.RowName;
 }
 
 int32 UReditusEnemyCombatAIComponent::ResolveEnemyAmpForAction(bool bRegularAttack, FName SkillID, TSubclassOf<AActor> SkillClass) const

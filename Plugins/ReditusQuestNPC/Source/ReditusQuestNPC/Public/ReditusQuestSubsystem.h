@@ -41,6 +41,9 @@ public:
     UFUNCTION(BlueprintPure, Category="Reditus|New Quests", meta=(WorldContext="WorldContextObject"))
     static UReditusQuestSubsystem* GetQuestSystem(const UObject* WorldContextObject);
 
+    UFUNCTION(BlueprintCallable, Category="Reditus|Quest Scene", meta=(DisplayName="Play Quest Scene Dialogue"))
+    static bool PlayQuestSceneDialogue(ULevelSequencePlayer* Player);
+
     UFUNCTION(BlueprintCallable, Category="Reditus|New Quests")
     bool StartQuest(FDataTableRowHandle Quest, bool IgnorePrerequisites = false);
     UFUNCTION(BlueprintPure, Category="Reditus|Quest NPC|Persistence") bool WasNPCRemoved(FName NPCID) const;
@@ -167,6 +170,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Reditus|New Quests|UI") bool ShowQuestNotifications = true;
 
 private:
+    bool ReadObjectiveInventory(APlayerController* Player, const FReditusQuestTaskDefinition& Objective, int32& Count) const;
     bool ApplyBuiltInFetchDelivery(APlayerController* Player, const FReditusQuestDelivery& Delivery, FString& Error);
     bool bAllowBuiltInFetchDelivery = false;
     UReditusQuestNPCComponent* FindNPCComponent(FName NPCID) const;
@@ -185,6 +189,10 @@ private:
     void PumpSequences();
     bool AreQuestTimersPaused() const;
     void EndSequence(bool Completed);
+    bool OpenSequenceDialogue(ULevelSequencePlayer* Player);
+    void CloseSequenceDialogue(bool RemoveWidget = true);
+    UFUNCTION() void HandleDialogueRemoved();
+    UFUNCTION() void HandleDialogueRemovedWithResult(uint8 RecruitmentEvents);
     UFUNCTION() void SequenceFinished();
     UFUNCTION() void SequenceStopped();
     static FString Key(FDataTableRowHandle Quest);
@@ -204,6 +212,7 @@ private:
     UPROPERTY(Transient) FReditusQuestSequence ActiveSequence;
     UPROPERTY(Transient) ULevelSequencePlayer* SequencePlayer = nullptr;
     UPROPERTY(Transient) ALevelSequenceActor* SequenceActor = nullptr;
+    UPROPERTY(Transient) UDialogueUserWidget* SequenceDialogueWidget = nullptr;
     TWeakObjectPtr<UWorld> SequenceWorld;
     TWeakObjectPtr<UWorld> QueueWorld;
     TWeakObjectPtr<APlayerController> SequenceContextController;
@@ -211,6 +220,7 @@ private:
     TMap<TWeakObjectPtr<AActor>, FName> DefeatEventIDs;
     bool bOwnSequenceActor = false;
     bool bEndingSequence = false;
+    bool bOpenedSequenceDialogue = false;
     float InventoryRefreshSeconds = 0.f;
     bool bSubsystemStopped = false;
     bool bFlushing = false;

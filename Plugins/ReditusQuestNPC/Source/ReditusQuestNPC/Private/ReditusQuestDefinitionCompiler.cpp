@@ -24,7 +24,8 @@ namespace ReditusQuestCatalog
             for (const auto& Item : Items)
             {
                 EReditusQuestItemKind Kind;
-                if (!ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind) || Item.Amount <= 0) return false;
+                if (!ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind) ||
+                    !ReditusQuestItemRouting::IsValidAmount(Kind, Item.Amount)) return false;
                 const FString InventoryID = (FString::FromInt(int32(Kind)) + TEXT(":") + Item.ItemRow.RowName.ToString()).ToLower();
                 if (IDs.Contains(InventoryID)) return false;
                 IDs.Add(InventoryID);
@@ -115,7 +116,12 @@ bool ReditusQuestCatalog::BuildDefinition(const FReditusQuestDefinition& Source,
                 T.Target = Narrow(Key(Objective.ItemRow));
             }
             if (Objective.Kind == EReditusQuestObjectiveKind::TimerElapsed) T.Target = "__timer";
-            T.Type = static_cast<ReditusQuestRuntime::Kind>(Objective.Kind);
+            if (Objective.Kind == EReditusQuestObjectiveKind::CollectAnyRecipe)
+            {
+                T.Target = "__ownedrecipes";
+                T.Type = ReditusQuestRuntime::Kind::CollectItem;
+            }
+            else T.Type = static_cast<ReditusQuestRuntime::Kind>(Objective.Kind);
             T.Required = Objective.RequiredCount; T.Optional = Objective.Optional;
             S.Tasks.push_back(T);
         }

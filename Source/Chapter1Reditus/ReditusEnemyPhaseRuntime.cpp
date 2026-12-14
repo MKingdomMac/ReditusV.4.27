@@ -1,4 +1,6 @@
 #include "ReditusEnemyPhaseComponent.h"
+#include "Data/ReditusEnemyRows.h"
+#include "ReditusEnemyCombatAIComponent.h"
 #include "ATB/ReditusATBComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -49,7 +51,7 @@ namespace ReditusEnemyPhaseRuntimePrivate
             if (bIDs)
             {
                 const auto* Key=CastField<FNameProperty>(Field->KeyProp); if (!Key) continue;
-                Entry.SkillID=Key->GetPropertyValue(Values.GetKeyPtr(I));
+                Entry.Skill=ReditusEnemyRows::MakeSkillHandle(Key->GetPropertyValue(Values.GetKeyPtr(I)));
             }
             else
             {
@@ -61,7 +63,10 @@ namespace ReditusEnemyPhaseRuntimePrivate
     }
     void WriteSkillMaps(AActor* Owner,const TArray<FReditusEnemySkillEntry>& Entries,bool bLegacyOnly=false)
     {
-        const bool bByID=Entries.ContainsByPredicate([](const FReditusEnemySkillEntry& Entry){return !Entry.SkillID.IsNone();});
+        const bool bByID=Entries.ContainsByPredicate([](const FReditusEnemySkillEntry& Entry)
+        {
+            return !ReditusEnemyRows::ResolveSkillName(Entry.Skill).IsNone();
+        });
         for (const bool bIDs:{false,true})
         {
             if (bIDs && bLegacyOnly) continue;
@@ -74,16 +79,17 @@ namespace ReditusEnemyPhaseRuntimePrivate
             for (const auto& Entry:Entries)
             {
                 if (!FMath::IsFinite(Entry.Weight) || Entry.Weight<=0.f) continue;
+                const FName SkillName = ReditusEnemyRows::ResolveSkillName(Entry.Skill);
                 const bool bLegacy=!Entry.LegacySkillClass.IsNull();
-                if (bIDs ? (Entry.SkillID.IsNone() && (bLegacy || !bByID)) : (!Entry.SkillID.IsNone() || (!bLegacy && bByID))) continue;
+                if (bIDs ? (SkillName.IsNone() && (bLegacy || !bByID)) : (!SkillName.IsNone() || (!bLegacy && bByID))) continue;
                 UClass* SkillClass=bIDs ? nullptr : Entry.LegacySkillClass.TryLoadClass<AActor>();
                 if (!bIDs && bLegacy && !SkillClass) continue;
                 // Add mode can repeat a skill already in the base list. Keep one map key and add its weight.
-                const void* KeyData=bIDs ? static_cast<const void*>(&Entry.SkillID) : static_cast<const void*>(&SkillClass);
+                const void* KeyData=bIDs ? static_cast<const void*>(&SkillName) : static_cast<const void*>(&SkillClass);
                 Values.Rehash();
                 const int32 Existing=Values.FindMapIndexWithKey(KeyData);
                 const int32 Index=Existing!=INDEX_NONE ? Existing : Values.AddDefaultValue_Invalid_NeedsRehash();
-                if (bIDs) Name->SetPropertyValue(Values.GetKeyPtr(Index),Entry.SkillID);
+                if (bIDs) Name->SetPropertyValue(Values.GetKeyPtr(Index),SkillName);
                 else Class->SetObjectPropertyValue(Values.GetKeyPtr(Index),SkillClass);
                 const float Previous=Existing!=INDEX_NONE ? Weight->GetPropertyValue(Values.GetValuePtr(Index)) : 0.f;
                 Weight->SetPropertyValue(Values.GetValuePtr(Index),FMath::Min(double(MAX_flt),double(Previous)+Entry.Weight));
@@ -127,13 +133,12 @@ void UReditusEnemyPhaseComponent::InitializeFromOwner()
     InitializeFromEnemyDefinition(Definition);
 }
 
-void UReditusEnemyPhaseComponent::SetPhaseAIProfile(FName ProfileID)
+void UReditusEnemyPhaseComponent::SetPhaseAIProfile(const FDataTableRowHandle& Profile, FName ProfileID)
 {
-    if (!GetOwner()) return;
-    for (auto* Component:GetOwner()->GetComponents())
-        if (auto* Function=Component->FindFunction(TEXT("SetPhaseAIProfile")))
-            if (Function->NumParms==1 && FindFProperty<FNameProperty>(Function,TEXT("ProfileID")))
-            { Component->ProcessEvent(Function,&ProfileID); return; }
+    auto* AI = GetOwner() ? GetOwner()->FindComponentByClass<UReditusEnemyCombatAIComponent>() : nullptr;
+    if (!AI) return;
+    if (Profile.IsNull()) AI->SetPhaseAIProfile(ProfileID);
+    else AI->SetPhaseAIProfileRow(Profile);
 }
 
 void UReditusEnemyPhaseComponent::ApplyRuntimePhase(const FReditusEnemyPhase& Phase)
@@ -146,7 +151,7 @@ void UReditusEnemyPhaseComponent::ApplyRuntimePhase(const FReditusEnemyPhase& Ph
         if (Field && Field->SameType(Native)) Field->CopyCompleteValue(Field->ContainerPtrToValuePtr<void>(Owner),&CurrentElementAffinity);
     }
     if (Phase.SkillMode!=EReditusEnemyPhaseSkillMode::KeepCurrent) ReditusEnemyPhaseRuntimePrivate::WriteSkillMaps(Owner,CurrentSkills);
-    if (!Phase.AIProfileID.IsNone()) SetPhaseAIProfile(Phase.AIProfileID);
+    if (!Phase.AIProfileID.IsNone()) SetPhaseAIProfile(Phase.AIProfile, Phase.AIProfileID);
 }
 
 bool UReditusEnemyPhaseComponent::ObserveCombatState()

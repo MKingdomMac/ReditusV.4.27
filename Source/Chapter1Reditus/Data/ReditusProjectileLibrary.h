@@ -35,7 +35,7 @@ class CHAPTER1REDITUS_API UReditusProjectileLibrary : public UBlueprintFunctionL
 {
     GENERATED_BODY()
 public:
-    static bool ReadDefinition(UDataTable* Table, FName ID, FReditusProjectileSettings& Out);
+    static bool ReadDefinition(const UDataTable* Table, FName ID, FReditusProjectileSettings& Out);
     UFUNCTION(BlueprintPure, Category="Reditus|Projectiles") static FName GetSkillProjectileID(AActor* Skill);
     /** Optional table path for custom skills. Existing class-based spawns can continue unchanged. */
     UFUNCTION(BlueprintCallable, Category="Reditus|Projectiles", meta=(WorldContext="WorldContextObject", AdvancedDisplay="ProjectileTable"))

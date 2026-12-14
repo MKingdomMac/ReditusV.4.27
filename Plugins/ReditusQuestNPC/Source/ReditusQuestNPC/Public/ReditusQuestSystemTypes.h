@@ -12,7 +12,8 @@ class UWorld;
 UENUM(BlueprintType)
 enum class EReditusQuestObjectiveKind : uint8
 {
-    Talk, CollectItem, DefeatEnemy, ReachLocation, RecruitUnit, Interact, Custom, TimerElapsed, WinBattle, Choice, StepAction
+    Talk, CollectItem, DefeatEnemy, ReachLocation, RecruitUnit, Interact, Custom, TimerElapsed, WinBattle, Choice, StepAction,
+    CollectAnyRecipe UMETA(DisplayName="Own Any Recipe", ToolTip="Counts distinct owned recipes from DT_Recipes. Leave Item Row empty. Recipes are only consumed if they are explicitly listed as turn-in items.")
 };
 
 UENUM(BlueprintType)
@@ -39,7 +40,7 @@ struct REDITUSQUESTNPC_API FReditusNPCBattleRequest
 };
 
 UENUM(BlueprintType)
-enum class EReditusQuestItemKind : uint8 { Usable, Misc, KeyItem, Equipment };
+enum class EReditusQuestItemKind : uint8 { Usable, Misc, KeyItem, Equipment, Recipe };
 
 UENUM(BlueprintType)
 enum class EReditusQuestNoticeKind : uint8 { Added, Updated, Completed, Failed };
@@ -86,6 +87,13 @@ struct REDITUSQUESTNPC_API FReditusQuestSequence
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence") FName CompletionTargetID;
     // Keeps post-victory cinematics behind the combat/results UI.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence") bool WaitForExploration = true;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence", meta=(ToolTip="Optional dialogue opened by the Play Quest Scene Dialogue node in the sequence director."))
+    UDialogue* Dialogue = nullptr;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence") FDataTableRowHandle StartQuestOnCompletion;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence") FDataTableRowHandle TurnInQuestOnCompletion;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence", meta=(InlineEditConditionToggle)) bool MovePlayerBeforePlayback = false;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence", meta=(EditCondition="MovePlayerBeforePlayback", DisplayName="Move Player to Location"))
+    FVector PlayerLocation = FVector::ZeroVector;
     // Internal correlation only; never match follow-ups merely by shared sequence asset.
     UPROPERTY(Transient) FGuid NPCFollowUpRequestID;
 };

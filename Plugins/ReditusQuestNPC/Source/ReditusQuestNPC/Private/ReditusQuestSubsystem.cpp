@@ -51,15 +51,14 @@ namespace
     {
         return ReditusQuestCatalog::Definition(Row);
     }
-    bool ValidItemRow(FDataTableRowHandle Row)
-    { EReditusQuestItemKind Kind; return ReditusQuestItemRouting::ResolveKind(Row, Kind); }
     bool ValidItems(const TArray<FReditusQuestItemAmount>& Items)
     {
         TSet<FString> IDs;
         for (const auto& Item : Items)
         {
             EReditusQuestItemKind Kind;
-            if (!ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind) || Item.Amount <= 0) return false;
+            if (!ReditusQuestItemRouting::ResolveKind(Item.ItemRow, Kind) ||
+                !ReditusQuestItemRouting::IsValidAmount(Kind, Item.Amount)) return false;
             const FString InventoryID = (FString::FromInt(int32(Kind)) + TEXT(":") + Item.ItemRow.RowName.ToString()).ToLower();
             if (IDs.Contains(InventoryID)) return false;
             IDs.Add(InventoryID);
@@ -151,7 +150,14 @@ bool UReditusQuestSubsystem::GetQuestItemCount(APlayerController* Player, FDataT
     Count = 0;
     (void)Kind; // Retained input for existing Blueprint pins; the row is authoritative.
     EReditusQuestItemKind ResolvedKind;
-    if (!IsValid(Player) || !ValidItemRow(ItemRow) || !ReditusQuestItemRouting::ResolveKind(ItemRow, ResolvedKind)) return false;
+    if (!IsValid(Player) || !ReditusQuestItemRouting::ResolveKind(ItemRow, ResolvedKind)) return false;
+    if (ResolvedKind == EReditusQuestItemKind::Recipe)
+    {
+        const auto* Recipes = ReditusQuestItemRouting::RecipeInventory(*Player);
+        if (!Recipes) return false;
+        Count = Recipes->Contains(ItemRow.RowName) ? 1 : 0;
+        return true;
+    }
     FName PropertyName;
     switch (ResolvedKind)
     {
@@ -169,6 +175,30 @@ bool UReditusQuestSubsystem::GetQuestItemCount(APlayerController* Player, FDataT
     for (int32 I = 0; I < Helper.GetMaxIndex(); ++I)
         if (Helper.IsValidIndex(I) && ItemKey->GetPropertyValue(Helper.GetKeyPtr(I)) == ItemRow.RowName)
         { Count = FMath::Max(0, Quantity->GetPropertyValue(Helper.GetValuePtr(I))); break; }
+    return true;
+}
+
+bool UReditusQuestSubsystem::ReadObjectiveInventory(APlayerController* Player,
+    const FReditusQuestTaskDefinition& Objective, int32& Count) const
+{
+    if (Objective.Kind == EReditusQuestObjectiveKind::CollectItem)
+        return GetQuestItemCount(Player, Objective.ItemRow, Objective.ItemKind, Count);
+    if (Objective.Kind != EReditusQuestObjectiveKind::CollectAnyRecipe || !IsValid(Player)) return false;
+
+    const auto* Recipes = ReditusQuestItemRouting::RecipeInventory(*Player);
+    if (!Recipes) return false;
+    Count = 0;
+    if (Recipes->Num() == 0) return true;
+    const auto* Table = FindObject<UDataTable>(nullptr, ReditusQuestItemRouting::RecipeCatalogPath);
+    if (!Table) Table = LoadObject<UDataTable>(nullptr, ReditusQuestItemRouting::RecipeCatalogPath);
+    if (!Table) return false;
+    TSet<FName> Owned;
+    for (const FName Recipe : *Recipes)
+    {
+        if (Table->GetRowMap().Contains(Recipe)) Owned.Add(Recipe);
+        if (Owned.Num() >= Objective.RequiredCount) break;
+    }
+    Count = Owned.Num();
     return true;
 }
 
@@ -192,7 +222,7 @@ bool UReditusQuestSubsystem::RefreshQuestInventory(APlayerController* Player)
                     const auto* Current = Runtime.FindRecord(Pair.first);
                     if (!Current || Current->StageId != Pair.second.StageId) break;
                     int32 Amount = 0;
-                    if (T.Kind == EReditusQuestObjectiveKind::CollectItem && GetQuestItemCount(Player, T.ItemRow, T.ItemKind, Amount))
+                    if (ReadObjectiveInventory(Player, T, Amount))
                         Any = Runtime.SetInventory(Pair.first, Identifier(T.ObjectiveID), Amount) || Any;
                 }
     }
@@ -295,8 +325,8 @@ bool UReditusQuestSubsystem::TurnInQuest(FDataTableRowHandle Quest, APlayerContr
             for (const auto& T : S.Objectives)
             {
                 int32 Count = 0;
-                if (!T.Optional && T.Kind == EReditusQuestObjectiveKind::CollectItem
-                    && (!GetQuestItemCount(Player, T.ItemRow, T.ItemKind, Count) || Count < T.RequiredCount))
+                if (!T.Optional && (T.Kind == EReditusQuestObjectiveKind::CollectItem || T.Kind == EReditusQuestObjectiveKind::CollectAnyRecipe)
+                    && (!ReadObjectiveInventory(Player, T, Count) || Count < T.RequiredCount))
                 { RefreshQuestInventory(Player); return false; }
             }
     for (const auto& Cost : Row->TurnInItems)

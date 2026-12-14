@@ -83,7 +83,7 @@ namespace ReditusProjectilePrivate
     }
 }
 
-bool UReditusProjectileLibrary::ReadDefinition(UDataTable* Table, FName ID, FReditusProjectileSettings& Out)
+bool UReditusProjectileLibrary::ReadDefinition(const UDataTable* Table, FName ID, FReditusProjectileSettings& Out)
 {
     if (!IsValid(Table) || ID.IsNone() || !Table->GetRowStruct() ||
         !CastField<FFloatProperty>(ReditusProjectilePrivate::Field(Table->GetRowStruct(), TEXT("Speed"))) ||

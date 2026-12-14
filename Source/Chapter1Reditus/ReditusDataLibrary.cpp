@@ -1,4 +1,5 @@
 #include "ReditusDataLibrary.h"
+#include "Data/ReditusEnemyRows.h"
 #include "Engine/DataTable.h"
 #include "GameFramework/Actor.h"
 
@@ -30,6 +31,7 @@ bool UReditusDataLibrary::GetEnemyDefinition(
 	}
 
 	OutEnemyDefinition = *EnemyRow;
+	ReditusEnemyRows::ResolveDefinition(OutEnemyDefinition);
 	return true;
 }
 

@@ -310,6 +310,9 @@ namespace ReditusQuestNPCEditor
 }
 
 
+void RegisterReditusRecipePicker();
+void UnregisterReditusRecipePicker();
+
 class FReditusQuestNPCEditorModule : public IModuleInterface
 {
     TUniquePtr<FAutoConsoleCommand> CreateCommand;
@@ -320,6 +323,7 @@ public:
     virtual void StartupModule() override
     {
         RegisterReditusQuestGraphEditor();
+        RegisterReditusRecipePicker();
         CreateCommand = MakeUnique<FAutoConsoleCommand>(TEXT("Reditus.CreateQuestNPC"),
             TEXT("Create separate reusable NPC/objective Blueprints and their definition tables."),
             FConsoleCommandDelegate::CreateStatic(&ReditusQuestNPCEditor::CreateAssets));
@@ -336,6 +340,7 @@ public:
     virtual void ShutdownModule() override
     {
         UnregisterReditusQuestGraphEditor();
+        UnregisterReditusRecipePicker();
         JournalCommand.Reset(); QuestCommand.Reset(); ExportCommand.Reset(); CreateCommand.Reset();
     }
 };

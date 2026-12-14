@@ -297,8 +297,16 @@ void UReditusQuestNPCComponent::RefreshQuestNPC()
     const auto* Definition = ResolveDefinition();
     auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
     FReditusQuestMarkerState Marker;
-    // Markers belong to the attached quest, independently of dialogue selection.
-    if (Definition && System) System->GetQuestNPCMarkerState(Definition->QuestRow, Marker);
+    if (Definition && System)
+    {
+        System->GetQuestNPCMarkerState(Definition->QuestRow, Marker);
+        if (!Marker.Visible && Definition->ExtraRules.Num() > 0)
+        {
+            FDataTableRowHandle DialogueQuest;
+            ChooseDialogue(ResolvePlayer(), *Definition, DialogueQuest);
+            if (!(DialogueQuest == Definition->QuestRow)) System->GetQuestNPCMarkerState(DialogueQuest, Marker);
+        }
+    }
     UMapQuestMarkerLibrary::ApplyQuestMapIcon(MapIcon.Get(), Marker.MinimapVisible, Marker.IsMainQuest, Marker.Title);
     if (!IsValid(GetOwner())) return;
     FVector Top = GetOwner()->GetActorLocation() + FVector(0, 0, 96);

@@ -21,6 +21,9 @@ void UReditusQuestActionEvent::RecieveEventTriggered_Implementation(APlayerContr
     const FDataTableRowHandle Quest = ResolveQuest(NPCActor, QuestRowOverride);
     if (Action == EReditusQuestAction::StartQuest)
     {
+        FReditusQuestSnapshot Snapshot;
+        if (System->ReadQuest(Quest, Snapshot) && (Snapshot.State == EReditusQuestState::Active
+            || Snapshot.State == EReditusQuestState::ReadyToDeliver || Snapshot.State == EReditusQuestState::Completed)) return;
         if (!System->StartQuest(Quest))
             UE_LOG(LogTemp, Warning, TEXT("Start Quest did not start %s / %s. Check the NPC's Quest row or this event's Quest Row Override, prerequisites and whether it is already started."), *GetNameSafe(Quest.DataTable), *Quest.RowName.ToString());
     }
@@ -41,7 +44,13 @@ void UReditusQuestActionEvent::RecieveEventTriggered_Implementation(APlayerContr
             UE_LOG(LogTemp, Warning, TEXT("Quest step rejected: check the stage, inventory, receipt and central delivery handler."));
     }
     else if (Action == EReditusQuestAction::ReportObjectiveEvent)
+    {
         System->ReportQuestEvent(ObjectiveKind, TargetID, UniqueEventID, Progress);
+        FReditusQuestSnapshot Snapshot;
+        if (TurnInWhenReady && System->ReadQuest(Quest, Snapshot) && Snapshot.State == EReditusQuestState::ReadyToDeliver)
+            System->TurnInDialogueQuest(Quest, ConsideringPlayer);
+    }
+    else if (Action == EReditusQuestAction::PlayQuestScene) System->PlayQuestLevelSequence(Scene);
     // The retired integer AdvanceQuest operation never advances the new system.
 }
 
@@ -50,7 +59,8 @@ bool UReditusQuestStateCondition::IsConditionMet_Implementation(APlayerControlle
     FReditusQuestSnapshot Snapshot;
     auto* System = UReditusQuestSubsystem::GetQuestSystem(ConsideringPlayer);
     return System && System->ReadQuest(ResolveQuest(NPCActor, QuestRowOverride), Snapshot)
-        && Snapshot.State == RequiredState && (RequiredStageID.IsNone() || Snapshot.StageID == RequiredStageID);
+        && Snapshot.State != EReditusQuestState::Unknown && ((Snapshot.State == RequiredState) != InvertState)
+        && (RequiredStageID.IsNone() || Snapshot.StageID == RequiredStageID);
 }
 
 void UReditusNPCActionEvent::RecieveEventTriggered_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor)

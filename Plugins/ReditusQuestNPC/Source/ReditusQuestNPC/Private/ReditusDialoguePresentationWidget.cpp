@@ -28,6 +28,7 @@
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Texture2D.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
@@ -471,7 +472,8 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     auto* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>();
     WidgetTree->RootWidget = Canvas;
     Canvas->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    Anchored(Canvas, DialogueBackdrop(WidgetTree), FAnchors(.025f, .72f, .975f, .955f), 5);
+    DialogueBackground = DialogueBackdrop(WidgetTree);
+    Anchored(Canvas, DialogueBackground, FAnchors(.025f, .72f, .975f, .955f), 5);
     auto* PortraitSize = WidgetTree->ConstructWidget<USizeBox>();
     PortraitContainer = PortraitSize;
     PortraitSize->SetWidthOverride(OriginalPortraitBounds.X); PortraitSize->SetHeightOverride(OriginalPortraitBounds.Y);
@@ -488,7 +490,12 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     SpeakerFrame->SetContent(Speaker);
     TextColumn->AddChildToVerticalBox(SpeakerFrame)->SetPadding(FMargin(0, 0, 0, 9));
     TextColumn->AddChildToVerticalBox(Rule(WidgetTree))->SetPadding(FMargin(0, 0, 0, 16));
-    TextColumn->AddChildToVerticalBox(Body)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    DialogueBodyScroll = WidgetTree->ConstructWidget<UScrollBox>();
+    DialogueBodyScroll->SetClipping(EWidgetClipping::ClipToBoundsAlways);
+    DialogueBodyScroll->SetAllowOverscroll(false);
+    DialogueBodyScroll->SetConsumeMouseWheel(EConsumeMouseWheel::WhenScrollingPossible);
+    DialogueBodyScroll->AddChild(Body);
+    TextColumn->AddChildToVerticalBox(DialogueBodyScroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     // Independent canvas bounds keep a tall portrait out of the text/footer's
     // height calculation. Preserve its Designer size instead of squeezing it.
     auto* BodySlot = Anchored(Canvas, TextColumn, FAnchors(.045f, .735f, .955f, .94f), 10);
@@ -501,7 +508,7 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     AdvanceButton = Button(WidgetTree, FText::FromString(TEXT("ENTER  Advance")), AdvanceLabel, 17);
     AutoButton = Button(WidgetTree, FText::FromString(TEXT("F6  Auto")), AutoLabel, 17);
     LogButton = Button(WidgetTree, FText::FromString(TEXT("F7  Log")), LogLabel, 17);
-    SkipButton = Button(WidgetTree, FText::FromString(TEXT("SHIFT  Hold skip")), SkipLabel, 17);
+    SkipButton = Button(WidgetTree, NSLOCTEXT("ReditusSequence", "SkipFooter", "Hold skip"), SkipLabel, 17);
     for (auto* B : {AdvanceButton, AutoButton, LogButton, SkipButton})
     {
         FButtonStyle Style;
@@ -516,6 +523,24 @@ void UReditusDialoguePresentationWidget::BuildLayout()
         // readable labels while retaining their normal disabled input state.
         UWidget* Caption = B->GetContent();
         B->SetContent(nullptr);
+        if (B == SkipButton)
+        {
+            auto* Binding = WidgetTree->ConstructWidget<UHorizontalBox>();
+            SkipKeycap = Solid(WidgetTree, FLinearColor(.13f, .19f, .28f, .95f));
+            SkipKeycap->SetPadding(FMargin(5, 2));
+            SkipKey = Label(WidgetTree, NSLOCTEXT("ReditusSequence", "SkipKeyboard", "Shift"), 14, Cream, true);
+            SkipKeycap->SetContent(SkipKey);
+            SkipGlyph = WidgetTree->ConstructWidget<UImage>();
+            SkipGlyph->SetVisibility(ESlateVisibility::Collapsed);
+            for (auto* Indicator : {static_cast<UWidget*>(SkipKeycap), static_cast<UWidget*>(SkipGlyph)})
+            {
+                auto* IndicatorSlot = Binding->AddChildToHorizontalBox(Indicator);
+                IndicatorSlot->SetPadding(FMargin(0, 0, 6, 0));
+                IndicatorSlot->SetVerticalAlignment(VAlign_Center);
+            }
+            Binding->AddChildToHorizontalBox(Caption)->SetVerticalAlignment(VAlign_Center);
+            Caption = Binding;
+        }
         auto* Content = WidgetTree->ConstructWidget<UOverlay>();
         auto* HitSlot = Content->AddChildToOverlay(B);
         HitSlot->SetHorizontalAlignment(HAlign_Fill);
@@ -696,6 +721,46 @@ void UReditusDialoguePresentationWidget::RefreshSpeakerName()
     Speaker->SetVisibility(Name.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
+void UReditusDialoguePresentationWidget::RefreshDialogueLayout(const FGeometry& Geometry, bool bInSequence)
+{
+    const float Height = Geometry.GetLocalSize().Y;
+    if (!DialogueBodyScroll || !Body || Height <= 1.f) return;
+    if (const auto* Node = ReditusDialogueUI::Node(Source.Get(), TEXT("CurrentNode")))
+    {
+        if (BodyNode != Node->id)
+        {
+            DialogueBodyScroll->ScrollToStart();
+            BodyNode = Node->id;
+        }
+    }
+
+    // Grow up from the lower edge, leaving room for the reply list and cinematic controls.
+    const float Bottom = bInSequence ? .95f - 10.f / Height : .955f;
+    const float SpeakerHeight = ReditusDialogueUI::Shown(SpeakerFrame)
+        ? Speaker->GetDesiredSize().Y + 9.f : 0.f;
+    float PortraitHeight = ReditusDialogueUI::Shown(Portrait) ? OriginalPortraitBounds.Y : 0.f;
+    if (auto* HackPortrait = Source.IsValid() ? Source->GetWidgetFromName(TEXT("ReditusHackPortrait")) : nullptr)
+        if (ReditusDialogueUI::Shown(HackPortrait))
+            PortraitHeight = FMath::Max(PortraitHeight, Height * .22f);
+    const float DesiredHeight = FMath::Max(96.f, FMath::Max(PortraitHeight + 20.f,
+        Body->GetDesiredSize().Y + SpeakerHeight + 51.f));
+    const float HighestTop = Replies && Replies->GetChildrenCount() > 0 ? .40f : .18f;
+    const float Top = FMath::Max(HighestTop, Bottom - DesiredHeight / Height);
+    const float PortraitY = bInSequence ? Bottom - 8.f / Height : .94f;
+    const auto Place = [](UWidget* Widget, const FAnchors& Anchors)
+    {
+        if (auto* Slot = Widget ? Cast<UCanvasPanelSlot>(Widget->Slot) : nullptr)
+        {
+            const FAnchors Previous = Slot->GetAnchors();
+            if (!Anchors.Minimum.Equals(Previous.Minimum, .0005f) || !Anchors.Maximum.Equals(Previous.Maximum, .0005f))
+                Slot->SetAnchors(Anchors);
+        }
+    };
+    Place(DialogueBackground, FAnchors(.025f, Top, .975f, Bottom));
+    Place(DialogueTextContainer, FAnchors(.045f, Top, .955f, Bottom));
+    Place(PortraitContainer, FAnchors(.045f, PortraitY));
+}
+
 void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, float DeltaTime)
 {
     Super::NativeTick(Geometry, DeltaTime);
@@ -729,6 +794,7 @@ void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, f
     bPresentationReady = true;
     if (bFirstPresentation) RestoreSourceFocus();
     const auto State = ReadSnapshot();
+    RefreshDialogueLayout(Geometry, State.InLevelSequence);
     if (State.Active)
         if (auto* Controller = GetOwningPlayer()) Controller->bShowMouseCursor = false;
     if (auto* System = ReditusDialogueUI::SequenceSkip(this))
@@ -846,6 +912,16 @@ bool UReditusDialoguePresentationWidget::RouteKeyDown(const FKey& Key, bool Repe
 {
     UsingGamepad = Key.IsGamepadKey();
     if (!CanRouteInput()) return false;
+    if (!Repeat)
+        if (auto* System = ReditusDialogueUI::SequenceSkip(this)) System->ObserveInputDevice(UsingGamepad);
+    if (!Playback.Log && DialogueBodyScroll && DialogueBodyScroll->GetScrollOffsetOfEnd() > 0.f &&
+        (Key == EKeys::PageUp || Key == EKeys::PageDown))
+    {
+        const float Page = DialogueBodyScroll->GetCachedGeometry().GetLocalSize().Y;
+        DialogueBodyScroll->SetScrollOffset(FMath::Clamp(DialogueBodyScroll->GetScrollOffset() +
+            (Key == EKeys::PageUp ? -Page : Page), 0.f, DialogueBodyScroll->GetScrollOffsetOfEnd()));
+        return true;
+    }
     if (!ReadSnapshot().InLevelSequence) return false;
     if (Key == EKeys::F6 || Key == EKeys::Gamepad_FaceButton_Top) { if (!Repeat) ToggleAuto(); return true; }
     if (Key == EKeys::F7 || Key == EKeys::Gamepad_FaceButton_Left) { if (!Repeat) ToggleLog(); return true; }
@@ -910,6 +986,13 @@ bool UReditusDialoguePresentationWidget::RouteAnalog(const FKey& Key, float Valu
     }
     if (Active && Playback.Log && Key == EKeys::Gamepad_LeftY && LogScroll && FMath::Abs(Value) > .2f)
         LogScroll->SetScrollOffset(FMath::Max(0.f, LogScroll->GetScrollOffset() - Value * 14.f));
+    if (Active && !Playback.Log && Key == EKeys::Gamepad_RightY && DialogueBodyScroll &&
+        FMath::Abs(Value) > .2f && DialogueBodyScroll->GetScrollOffsetOfEnd() > 0.f)
+    {
+        DialogueBodyScroll->SetScrollOffset(FMath::Clamp(DialogueBodyScroll->GetScrollOffset() - Value * 14.f,
+            0.f, DialogueBodyScroll->GetScrollOffsetOfEnd()));
+        return true;
+    }
     return false; // Preserve raw analog releases; log navigation key presses are handled above.
 }
 
@@ -988,12 +1071,21 @@ void UReditusDialoguePresentationWidget::RefreshChoices()
         LayoutChanged |= !FMath::IsNearlyEqual(Proxy->Button->GetDesiredSize().Y,
             Proxy->Button->GetCachedGeometry().GetLocalSize().Y, .5f);
     const float ViewHeight = GetCachedGeometry().GetLocalSize().Y;
-    // The frame is centred at .48; .44 leaves its bottom above the .72 speaker box.
-    const float MaxHeight = FMath::Max(1.f, ViewHeight * .44f);
+    if (ViewHeight <= 1.f) return;
+    auto* BackgroundSlot = DialogueBackground ? Cast<UCanvasPanelSlot>(DialogueBackground->Slot) : nullptr;
+    const float DialogueTop = BackgroundSlot ? BackgroundSlot->GetAnchors().Minimum.Y : .72f;
+    const float Gap = 12.f;
+    const float MaxHeight = FMath::Max(1.f, FMath::Min(ViewHeight * .44f, ViewHeight * (DialogueTop - .12f) - Gap));
     const float Height = FMath::Clamp(ChoiceRows->GetDesiredSize().Y + 28.f,
         FMath::Min(108.f, MaxHeight), MaxHeight);
     if (auto* ChoiceCanvasSlot = Cast<UCanvasPanelSlot>(ChoiceFrame->Slot))
     {
+        const float Center = FMath::Min(.48f, DialogueTop - (Height * .5f + Gap) / ViewHeight);
+        if (!FMath::IsNearlyEqual(ChoiceCanvasSlot->GetAnchors().Minimum.Y, Center, .0005f))
+        {
+            ChoiceCanvasSlot->SetAnchors(FAnchors(.18f, Center, .82f, Center));
+            LayoutChanged = true;
+        }
         if (!FMath::IsNearlyEqual(ChoiceCanvasSlot->GetOffsets().Bottom, Height, .5f))
         {
             ChoiceCanvasSlot->SetOffsets(FMargin(0, 0, 0, Height));
@@ -1011,6 +1103,8 @@ void UReditusDialoguePresentationWidget::RefreshControls()
 {
     if (!AdvanceButton) return;
     const auto State = ReadSnapshot();
+    auto* System = ReditusDialogueUI::SequenceSkip(this);
+    const bool bGamepad = System ? System->IsUsingGamepad() : UsingGamepad;
     if (SequenceControls) SequenceControls->SetVisibility(State.InLevelSequence ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     StatusLabel->SetVisibility(State.InLevelSequence ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     if (!State.InLevelSequence)
@@ -1036,12 +1130,24 @@ void UReditusDialoguePresentationWidget::RefreshControls()
     PromptState(AdvanceButton, AdvanceLabel, State.Active && !State.Blocked && !Playback.Log && State.ContinueReady && State.Choices == 0);
     PromptState(AutoButton, AutoLabel, State.Active);
     PromptState(LogButton, LogLabel, State.Active);
-    PromptState(SkipButton, SkipLabel, State.Active && !Playback.Log);
+    PromptState(SkipButton, SkipLabel, State.Active && !Playback.Log && System && System->CanSkipActiveSequence());
     const TCHAR* AutoState = !Playback.Auto ? TEXT("Off") : (State.Choices > 0 || Playback.Log || !Ready) ? TEXT("Paused") : TEXT("On");
-    AutoLabel->SetText(FText::FromString(FString::Printf(TEXT("%s  Auto %s"), UsingGamepad ? TEXT("Y") : TEXT("F6"), AutoState)));
-    AdvanceLabel->SetText(FText::FromString(UsingGamepad ? TEXT("A  Advance") : TEXT("ENTER  Advance")));
-    LogLabel->SetText(FText::FromString(UsingGamepad ? TEXT("X  Log") : TEXT("F7  Log")));
-    SkipLabel->SetText(FText::FromString(UsingGamepad ? TEXT("RT  Hold skip") : TEXT("SHIFT  Hold skip")));
+    AutoLabel->SetText(FText::FromString(FString::Printf(TEXT("%s  Auto %s"), bGamepad ? TEXT("Y") : TEXT("F6"), AutoState)));
+    AdvanceLabel->SetText(FText::FromString(bGamepad ? TEXT("A  Advance") : TEXT("ENTER  Advance")));
+    LogLabel->SetText(FText::FromString(bGamepad ? TEXT("X  Log") : TEXT("F7  Log")));
+    auto* Glyph = State.InLevelSequence && System ? System->GetSkipGlyph() : nullptr;
+    if (Glyph && SkipGlyph->Brush.GetResourceObject() != Glyph)
+    {
+        FSlateBrush Brush;
+        Brush.ImageSize = FVector2D(24, 19);
+        Brush.SetResourceObject(Glyph);
+        Brush.DrawAs = ESlateBrushDrawType::Image;
+        SkipGlyph->SetBrush(Brush);
+    }
+    SkipGlyph->SetVisibility(Glyph ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    SkipKeycap->SetVisibility(Glyph ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    SkipKey->SetText(bGamepad ? NSLOCTEXT("ReditusSequence", "SkipGamepad", "RT") :
+        NSLOCTEXT("ReditusSequence", "SkipKeyboard", "Shift"));
     if (Playback.Auto) AutoLabel->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, .87f, .47f, 1.f)));
     StatusLabel->SetText(FText::FromString(State.Choices > 0 ? TEXT("Awaiting your response") : Playback.IsSkipping() ? TEXT("Skipping dialogue") : TEXT("")));
 }

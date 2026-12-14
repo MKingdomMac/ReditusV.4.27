@@ -8,7 +8,7 @@ public class ReditusBlueprintRepairEditor : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[]
         {
             "Core", "CoreUObject", "Engine", "UnrealEd", "BlueprintGraph", "KismetCompiler",
-            "UMG", "UMGEditor", "SlateCore", "AssetRegistry"
+            "UMG", "UMGEditor", "Slate", "SlateCore", "AssetRegistry", "PropertyEditor"
         });
     }
 }

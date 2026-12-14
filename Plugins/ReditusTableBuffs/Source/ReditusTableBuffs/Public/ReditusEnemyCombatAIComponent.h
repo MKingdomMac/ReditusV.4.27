@@ -228,6 +228,7 @@ public:
     /** Runtime phase override; the authored class/table profile remains the fallback. */
     UPROPERTY(BlueprintReadOnly, Transient, Category="Enemy AI|Phases") FName PhaseAIProfileID = NAME_None;
     UFUNCTION(BlueprintCallable, Category="Enemy AI|Phases") void SetPhaseAIProfile(FName ProfileID);
+    void SetPhaseAIProfileRow(const FDataTableRowHandle& Profile);
     UReditusEnemyCombatAIComponent();
 
     /** Optional class-specific profile. Takes priority over the enemy definition's AI Profile ID. */
@@ -278,6 +279,7 @@ public:
 private:
     static bool SelectClassSkill(AActor* Enemy, const UClass* SkillType, TSubclassOf<AActor>& SelectedSkill);
     const uint8* FindEnemyDefinition() const;
+    UPROPERTY(Transient) FDataTableRowHandle PhaseAIProfile;
     const FReditusEnemyAIProfile* FindProfile() const;
     bool MeetsSkillCondition(const FReditusEnemyAISkillRule& Rule) const;
     float GetRuleAdjustedWeight(const FReditusEnemyAIProfile* Profile, FName SkillID, const UClass* SkillClass,

@@ -55,7 +55,8 @@ enum class EReditusQuestMarkerKind : uint8
 UENUM(BlueprintType)
 enum class EReditusQuestAction : uint8
 {
-    StartQuest, AdvanceQuest UMETA(Hidden), TurnInQuest, ReportObjectiveEvent, RetryFailedQuest, RecordChoice, RequestStepAction
+    StartQuest, AdvanceQuest UMETA(Hidden), TurnInQuest, ReportObjectiveEvent, RetryFailedQuest, RecordChoice, RequestStepAction,
+    PlayQuestScene UMETA(DisplayName="Play Quest Scene")
 };
 
 UENUM(BlueprintType)

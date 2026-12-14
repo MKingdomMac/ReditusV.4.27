@@ -57,7 +57,8 @@ namespace ReditusMovementPrompt
     const FBoolProperty* FindTutorialCompletionFlag(const USaveGame* SaveGame, EReditusTutorialLesson Lesson)
     {
         static const TCHAR* Fields[] = {
-            TEXT("BlockTutorialCompleted"), TEXT("FirstAttackTutorialCompleted"), TEXT("OverdriveTutorialCompleted")
+            TEXT("BlockTutorialCompleted"), TEXT("FirstAttackTutorialCompleted"), TEXT("OverdriveTutorialCompleted"),
+            TEXT("CaeserBonusAttackTutorialCompleted"), TEXT("WeaponMasteryTutorialCompleted")
         };
         static_assert(UE_ARRAY_COUNT(Fields) == static_cast<int32>(EReditusTutorialLesson::Count), "Tutorial flags must match the lesson order.");
         return IsValid(SaveGame) ? FindFProperty<FBoolProperty>(SaveGame->GetClass(), Fields[static_cast<uint8>(Lesson)]) : nullptr;
@@ -147,6 +148,7 @@ public:
         }
         return Owner->HandleDialogueKey(Event.GetKey(), true, Event.IsRepeat()) ||
             Owner->HandleHeldBlockKey(Event.GetKey(), Event.IsRepeat()) ||
+            Owner->HandleCaeserBonusKey(Event.GetKey(), true, Event.IsRepeat()) ||
             Owner->HandleGuidedKey(Event.GetKey(), true, Event.IsRepeat());
     }
 
@@ -157,7 +159,8 @@ public:
             return false;
         }
         const bool bWasGuideKey = Owner->HandleGuidedKey(Event.GetKey(), false, false);
-        return Owner->HandleDialogueKey(Event.GetKey(), false, false) || bWasGuideKey;
+        const bool bWasBonusKey = Owner->HandleCaeserBonusKey(Event.GetKey(), false, false);
+        return Owner->HandleDialogueKey(Event.GetKey(), false, false) || bWasGuideKey || bWasBonusKey;
     }
 
     bool HandleMouseButtonDownEvent(FSlateApplication& SlateApp, const FPointerEvent& Event) override
@@ -165,9 +168,16 @@ public:
         if (CanObserve(SlateApp, Event.GetUserIndex()))
         {
             Owner->RecordDevice(false);
-            return Owner->HandleHeldBlockKey(Event.GetEffectingButton(), false);
+            return Owner->HandleHeldBlockKey(Event.GetEffectingButton(), false) ||
+                Owner->HandleCaeserBonusKey(Event.GetEffectingButton(), true, false);
         }
         return false;
+    }
+
+    bool HandleMouseButtonUpEvent(FSlateApplication& SlateApp, const FPointerEvent& Event) override
+    {
+        return CanObserve(SlateApp, Event.GetUserIndex()) &&
+            Owner->HandleCaeserBonusKey(Event.GetEffectingButton(), false, false);
     }
 
     bool HandleAnalogInputEvent(FSlateApplication& SlateApp, const FAnalogInputEvent& Event) override
@@ -213,7 +223,7 @@ public:
             RouteEdge(bHorizontal ? EKeys::Gamepad_LeftStick_Left : EKeys::Gamepad_LeftStick_Down,
                 FMath::Max(0.f, -Previous), FMath::Max(0.f, -Value));
         }
-        return bLockingCommands;
+        return bLockingCommands || IsValid(Owner->CaeserBonusPrompt);
     }
 
 private:
@@ -246,7 +256,8 @@ private:
             return false;
         }
 
-        const auto* Dialogue = Subsystem->TutorialDialogue ? Subsystem->TutorialDialogue : Subsystem->GuidedPrompt;
+        const auto* Dialogue = Subsystem->TutorialDialogue ? Subsystem->TutorialDialogue :
+            Subsystem->CaeserBonusPrompt ? Subsystem->CaeserBonusPrompt : Subsystem->GuidedPrompt;
         const TSharedPtr<SWidget> DialogueSlate = IsValid(Dialogue) ? Dialogue->GetCachedWidget() : nullptr;
         const auto* GuideHUD = Subsystem->GuidedHUD.Get();
         const TSharedPtr<SWidget> BattleSlate = IsValid(GuideHUD) ? GuideHUD->GetCachedWidget() : nullptr;
@@ -280,6 +291,8 @@ void UReditusMovementPromptSubsystem::Initialize(FSubsystemCollectionBase& Colle
 
 void UReditusMovementPromptSubsystem::Deinitialize()
 {
+    ReleaseCaeserBonusPrompt();
+    ResetCaeserBonusAttack(false);
     CloseTutorialDialogue(false);
     ResetFirstBattleTutorial();
     BattleDialogues.Reset();
@@ -906,6 +919,7 @@ void UReditusMovementPromptSubsystem::RecordDevice(bool bGamepad)
 
     bLastInputWasGamepad = bGamepad;
     RefreshDialogueGlyph();
+    RefreshCaeserBonusGlyph();
     if (IsValid(ActivePrompt) && !bShowingBlockPrompt)
     {
         ActivePrompt->SetGlyph(bGamepad ? GamepadGlyph : KeyboardGlyph, bGamepad);
@@ -980,7 +994,8 @@ void UReditusMovementPromptSubsystem::TickPrompt()
     {
         CloseTutorialDialogue(false);
     }
-    TickFirstBattleTutorial();
+    TickCaeserTutorials();
+    if (!IsValid(CaeserBonusPrompt)) TickFirstBattleTutorial();
     if (!ActivePrompt)
     {
         return;

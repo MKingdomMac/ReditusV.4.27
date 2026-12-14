@@ -1,4 +1,5 @@
 #include "ReditusEnemyRuntimeLibrary.h"
+#include "Data/ReditusEnemyRows.h"
 #include "ReditusEnemyPhaseComponent.h"
 #include "Engine/DataTable.h"
 #include "GameFramework/Actor.h"
@@ -51,13 +52,17 @@ namespace ReditusEnemyPhaseSkillsPrivate
     }
 }
 
+FName UReditusEnemyRuntimeLibrary::GetEnemySkillRowName(const FReditusEnemySkillEntry& Entry)
+{
+    return ReditusEnemyRows::ResolveSkillName(Entry.Skill);
+}
+
 bool UReditusEnemyRuntimeLibrary::TrySelectPhaseSkill(AActor* Enemy,FName& Skill)
 {
     Skill=NAME_None;
     auto* Phases=IsValid(Enemy) ? Enemy->FindComponentByClass<UReditusEnemyPhaseComponent>() : nullptr;
     if (!Phases) return false;
     using namespace ReditusEnemyPhaseSkillsPrivate;
-    UDataTable* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Skills.DT_Skills"));
     struct FCandidate { FName ID; UClass* Class; double Weight; };
     TArray<FCandidate> Candidates;double Total=0.0;
     const int32 MP=Number(Enemy->GetClass(),Enemy,TEXT("currentMP"));
@@ -66,10 +71,12 @@ bool UReditusEnemyRuntimeLibrary::TrySelectPhaseSkill(AActor* Enemy,FName& Skill
     const auto CandidateFor=[&](const FReditusEnemySkillEntry& Entry,FCandidate& Out)
     {
         if (!FMath::IsFinite(Entry.Weight) || Entry.Weight<=0.f) return false;
+        const FName SkillName=ReditusEnemyRows::ResolveSkillName(Entry.Skill);
         UClass* Class=nullptr;int32 Cost=0;
-        if (!Entry.SkillID.IsNone())
+        if (!SkillName.IsNone())
         {
-            const uint8* Row=Table ? Table->FindRowUnchecked(Entry.SkillID) : nullptr;
+            const auto* Table=Entry.Skill.DataTable;
+            const uint8* Row=Table->FindRowUnchecked(SkillName);
             if (!Row) return false;
             Cost=Number(Table->GetRowStruct(),Row,TEXT("MPCost"));
             const auto* Legacy=CastField<FClassProperty>(Field(Table->GetRowStruct(),TEXT("LegacySkill")));
@@ -81,10 +88,11 @@ bool UReditusEnemyRuntimeLibrary::TrySelectPhaseSkill(AActor* Enemy,FName& Skill
             if (CurrentClass && CurrentClass->MetaClass && !Class->IsChildOf(CurrentClass->MetaClass)) return false;
             Cost=Number(Class,Class->GetDefaultObject(),TEXT("manaRequired"));
         }
+        else if (!Entry.Skill.IsNull()) return false;
         if (MP<FMath::Max(0,Cost)) return false;
-        const float Adjusted=Weight(Enemy,Entry.SkillID,Class,Entry.Weight);
+        const float Adjusted=Weight(Enemy,SkillName,Class,Entry.Weight);
         if (!FMath::IsFinite(Adjusted) || Adjusted<=0.f) return false;
-        Out={Entry.SkillID,Class,double(Adjusted)}; return true;
+        Out={SkillName,Class,double(Adjusted)}; return true;
     };
     FReditusEnemySkillEntry Special; FCandidate Charged;
     if (Phases->GetReadySpecialSkill(Special) && CandidateFor(Special,Charged))

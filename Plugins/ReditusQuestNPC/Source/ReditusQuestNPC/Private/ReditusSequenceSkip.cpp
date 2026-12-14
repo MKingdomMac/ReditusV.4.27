@@ -6,6 +6,7 @@
 #include "MovieSceneSequencePlayer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -18,6 +19,9 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
@@ -76,6 +80,31 @@ namespace
             Field->SetPropertyValue_InContainer(Controller, false);
     }
 
+    void RestoreDialogueGameState(APlayerController& Controller)
+    {
+        const auto* State = FindFProperty<FByteProperty>(Controller.GetClass(), TEXT("gameState"));
+        if (!State || !State->Enum || State->Enum->GetPathName() !=
+            TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Enums/E_GameState.E_GameState")) return;
+
+        // These are the two transitions made when DemoDialogueWidget closes normally.
+        const UEnum& Enum = *State->Enum;
+        const int64 Current = State->GetPropertyValue_InContainer(&Controller);
+        int64 Restored = INDEX_NONE;
+        if (Current == Enum.GetValueByNameString(TEXT("NewEnumerator2")))
+            Restored = Enum.GetValueByNameString(TEXT("NewEnumerator0"));
+        if (Current == Enum.GetValueByNameString(TEXT("NewEnumerator5")))
+            Restored = Enum.GetValueByNameString(TEXT("NewEnumerator1"));
+        if (Restored == INDEX_NONE) return;
+
+        auto* Change = Controller.FindFunction(TEXT("ChangeGameState"));
+        const auto* Parameter = Change ? FindFProperty<FByteProperty>(Change, TEXT("gameState")) : nullptr;
+        if (!Parameter || Parameter->Enum != State->Enum || !Parameter->HasAnyPropertyFlags(CPF_Parm) ||
+            ReditusQuestNPCReflection::ParameterCount(Change) != 1) return;
+        FStructOnScope Parameters(Change);
+        Parameter->SetPropertyValue_InContainer(Parameters.GetStructMemory(), static_cast<uint8>(Restored));
+        Controller.ProcessEvent(Change, Parameters.GetStructMemory());
+    }
+
     class FSequenceSkipInput : public IInputProcessor
     {
         TWeakObjectPtr<UReditusSequenceSkipSubsystem> Owner;
@@ -84,15 +113,39 @@ namespace
         virtual void Tick(const float DeltaTime, FSlateApplication& App, TSharedRef<ICursor> Cursor) override
         { (void)DeltaTime; (void)App; (void)Cursor; }
         virtual bool HandleKeyDownEvent(FSlateApplication& App, const FKeyEvent& Event) override
-        { (void)App; return Owner.IsValid() && Owner->HandleKey(Event.GetKey(), true, Event.IsRepeat()); }
+        {
+            (void)App;
+            if (!Owner.IsValid()) return false;
+            if (!Event.IsRepeat()) Owner->ObserveInputDevice(Event.GetKey().IsGamepadKey());
+            return Owner->HandleKey(Event.GetKey(), true, Event.IsRepeat());
+        }
         virtual bool HandleKeyUpEvent(FSlateApplication& App, const FKeyEvent& Event) override
         { (void)App; return Owner.IsValid() && Owner->HandleKey(Event.GetKey(), false); }
         virtual bool HandleAnalogInputEvent(FSlateApplication& App, const FAnalogInputEvent& Event) override
         {
             (void)App;
-            return Owner.IsValid() && Event.GetKey() == EKeys::Gamepad_RightTriggerAxis
-                && Owner->HandleTrigger(Event.GetAnalogValue());
+            if (!Owner.IsValid()) return false;
+            const FKey Key = Event.GetKey();
+            const float Value = Event.GetAnalogValue();
+            if (Key == EKeys::Gamepad_RightTriggerAxis) return Owner->HandleTrigger(Value);
+            if (Key.IsGamepadKey())
+            {
+                float& Previous = AnalogValues.FindOrAdd(Key);
+                if (FMath::Abs(Value) > .55f && FMath::Abs(Value - Previous) > .15f)
+                    Owner->ObserveInputDevice(true);
+                Previous = Value;
+            }
+            return false;
         }
+        virtual bool HandleMouseButtonDownEvent(FSlateApplication& App, const FPointerEvent& Event) override
+        {
+            (void)App;
+            (void)Event;
+            if (Owner.IsValid()) Owner->ObserveInputDevice(false);
+            return false;
+        }
+    private:
+        TMap<FKey, float> AnalogValues;
     };
 }
 
@@ -102,6 +155,26 @@ void UReditusSequenceSkipNotice::SetMessage(const FText& Message)
     HoldProgress = -1.f;
     if (Caption) Caption->SetText(Notice);
     if (ProgressBar) ProgressBar->SetVisibility(ESlateVisibility::Collapsed);
+    if (PromptGlyph) PromptGlyph->SetVisibility(ESlateVisibility::Collapsed);
+    if (PromptKeycap) PromptKeycap->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void UReditusSequenceSkipNotice::SetPrompt(const FText& Binding, UTexture2D* Glyph)
+{
+    SetMessage(NSLOCTEXT("ReditusSequence", "SkipPrompt", "Hold to skip"));
+    if (!Glyph && PromptKey && PromptKeycap)
+    {
+        PromptKey->SetText(Binding);
+        PromptKeycap->SetVisibility(ESlateVisibility::HitTestInvisible);
+        return;
+    }
+    if (!PromptGlyph || !Glyph) return;
+    FSlateBrush Brush;
+    Brush.ImageSize = FVector2D(30, 24);
+    Brush.SetResourceObject(Glyph);
+    Brush.DrawAs = ESlateBrushDrawType::Image;
+    PromptGlyph->SetBrush(Brush);
+    PromptGlyph->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UReditusSequenceSkipNotice::SetProgress(float Progress)
@@ -110,6 +183,8 @@ void UReditusSequenceSkipNotice::SetProgress(float Progress)
     Notice = FText::Format(NSLOCTEXT("ReditusSequence", "HoldingSkip", "Skipping... {0}%"),
         FText::AsNumber(FMath::RoundToInt(HoldProgress * 100.f)));
     if (Caption) Caption->SetText(Notice);
+    if (PromptGlyph) PromptGlyph->SetVisibility(ESlateVisibility::Collapsed);
+    if (PromptKeycap) PromptKeycap->SetVisibility(ESlateVisibility::Collapsed);
     if (ProgressBar)
     {
         ProgressBar->SetPercent(HoldProgress);
@@ -136,7 +211,25 @@ TSharedRef<SWidget> UReditusSequenceSkipNotice::RebuildWidget()
     Caption->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 19));
     Caption->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, .95f, .82f, 1.f)));
     Caption->SetJustification(ETextJustify::Center);
-    Rows->AddChildToVerticalBox(Caption)->SetPadding(FMargin(0, 0, 0, 6));
+    auto* PromptRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+    PromptGlyph = WidgetTree->ConstructWidget<UImage>();
+    PromptGlyph->SetVisibility(ESlateVisibility::Collapsed);
+    auto* GlyphSlot = PromptRow->AddChildToHorizontalBox(PromptGlyph);
+    GlyphSlot->SetVerticalAlignment(VAlign_Center);
+    GlyphSlot->SetPadding(FMargin(0, 0, 8, 0));
+    PromptKeycap = WidgetTree->ConstructWidget<UBorder>();
+    PromptKeycap->SetBrush(FSlateColorBrush(FLinearColor(.13f, .19f, .28f, .95f)));
+    PromptKeycap->SetPadding(FMargin(7, 3));
+    PromptKeycap->SetVisibility(ESlateVisibility::Collapsed);
+    PromptKey = WidgetTree->ConstructWidget<UTextBlock>();
+    PromptKey->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 15));
+    PromptKeycap->SetContent(PromptKey);
+    auto* KeySlot = PromptRow->AddChildToHorizontalBox(PromptKeycap);
+    KeySlot->SetVerticalAlignment(VAlign_Center);
+    KeySlot->SetPadding(FMargin(0, 0, 8, 0));
+    auto* CaptionSlot = PromptRow->AddChildToHorizontalBox(Caption);
+    CaptionSlot->SetVerticalAlignment(VAlign_Center);
+    Rows->AddChildToVerticalBox(PromptRow)->SetPadding(FMargin(0, 0, 0, 6));
     auto* BarBounds = WidgetTree->ConstructWidget<USizeBox>();
     BarBounds->SetWidthOverride(320);
     BarBounds->SetHeightOverride(6);
@@ -247,16 +340,49 @@ bool UReditusSequenceSkipSubsystem::HasActiveSequence() const
         && IsValid(SequencePlayer) && (SequencePlayer->IsPlaying() || SequencePlayer->IsPaused());
 }
 
-bool UReditusSequenceSkipSubsystem::CanCapture() const
+bool UReditusSequenceSkipSubsystem::IsUsingGamepad() const
 {
-    if (!HasActiveSequence() || !FSlateApplication::IsInitialized() || !FSlateApplication::Get().IsActive()) return false;
+    if (bHasObservedDevice) return bUsingGamepad;
+    const auto* Player = UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0);
+    const auto* IsKeyboard = IsValid(Player) ? FindFProperty<FBoolProperty>(Player->GetClass(), TEXT("IsUsingKeyboard")) : nullptr;
+    return IsKeyboard && !IsKeyboard->GetPropertyValue_InContainer(Player);
+}
+
+UTexture2D* UReditusSequenceSkipSubsystem::GetSkipGlyph()
+{
+    if (!IsUsingGamepad()) return nullptr;
+    if (!bTriedLoadingTriggerGlyph)
+    {
+        bTriedLoadingTriggerGlyph = true;
+        TriggerGlyph = LoadObject<UTexture2D>(nullptr, TEXT("/Game/textures/ButtonIcons/Xbox/XboxOne_RT.XboxOne_RT"));
+    }
+    return TriggerGlyph;
+}
+
+void UReditusSequenceSkipSubsystem::ObserveInputDevice(bool bGamepad)
+{
+    if (!HasGameInputFocus() || (bHasObservedDevice && bUsingGamepad == bGamepad)) return;
+    bHasObservedDevice = true;
+    bUsingGamepad = bGamepad;
+    ShowSkipPrompt();
+}
+
+bool UReditusSequenceSkipSubsystem::HasGameInputFocus() const
+{
+    if (!GetTickableGameObjectWorld() || !FSlateApplication::IsInitialized() || !FSlateApplication::Get().IsActive()) return false;
     auto* Player = UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0);
-    if (FindSequencePlayer(Player) != SequencePlayer) return false;
+    if (!IsValid(Player) || !Player->IsLocalController()) return false;
     auto* Viewport = GetGameInstance()->GetGameViewportClient();
     if (Viewport && Viewport->Viewport && Viewport->Viewport->HasFocus()) return true;
     auto* Dialogue = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Player, TEXT("DialogueWidget")));
     return IsValid(Dialogue) && Dialogue->IsInViewport()
         && (Dialogue->HasUserFocus(Player) || Dialogue->HasUserFocusedDescendants(Player));
+}
+
+bool UReditusSequenceSkipSubsystem::CanCapture() const
+{
+    return HasActiveSequence() && HasGameInputFocus()
+        && FindSequencePlayer(UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0)) == SequencePlayer;
 }
 
 void UReditusSequenceSkipSubsystem::ClearSequence()
@@ -318,10 +444,12 @@ UReditusSequenceSkipNotice* UReditusSequenceSkipSubsystem::EnsureNoticeWidget()
 
 bool UReditusSequenceSkipSubsystem::ShowSkipPrompt()
 {
-    if (!bAllowSkip || !OnSkipped.IsBound() || bShowingProgress || !HasActiveSequence()) return false;
+    if (!CanSkipActiveSequence() || bShowingProgress) return false;
     auto* Notice = EnsureNoticeWidget();
     if (!Notice) return false;
-    Notice->SetMessage(NSLOCTEXT("ReditusSequence", "SkipPrompt", "Hold Shift or RT to skip"));
+    const FText Binding = IsUsingGamepad() ? NSLOCTEXT("ReditusSequence", "SkipGamepad", "RT") :
+        NSLOCTEXT("ReditusSequence", "SkipKeyboard", "Shift");
+    Notice->SetPrompt(Binding, GetSkipGlyph());
     NoticeSeconds = 0;
     return true;
 }
@@ -363,19 +491,22 @@ bool UReditusSequenceSkipSubsystem::IsAutoAdvanceEnabled(UMovieSceneSequencePlay
         && (Player->IsPlaying() || Player->IsPaused());
 }
 
-void UReditusSequenceSkipSubsystem::DismissSequenceDialogue()
+void UReditusSequenceSkipSubsystem::DismissSequenceDialogue(APlayerController* Controller)
 {
-    auto* Controller = UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0);
     auto* Dialogue = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")));
-    if (!IsValid(Dialogue)) return;
+    if (!IsValid(Dialogue) || !Dialogue->IsInViewport()) return;
     // A scene skip closes the current presentation directly. Advancing its
     // dialogue graph here would fire reply events or reopen another line.
     if (auto* Voice = Cast<UAudioComponent>(ReditusQuestNPCReflection::ReadObject(Dialogue, TEXT("Sound2D"))))
         if (IsValid(Voice)) Voice->Stop();
     Dialogue->RemoveFromParent();
-    if (auto* Field = FindFProperty<FObjectPropertyBase>(Controller->GetClass(), TEXT("DialogueWidget")))
-        if (Field->GetObjectPropertyValue_InContainer(Controller) == Dialogue)
-            Field->SetObjectPropertyValue_InContainer(Controller, nullptr);
+    if (!IsValid(Controller)) return;
+    auto* Field = FindFProperty<FObjectPropertyBase>(Controller->GetClass(), TEXT("DialogueWidget"));
+    if (!Field) return;
+    auto* Current = Field->GetObjectPropertyValue_InContainer(Controller);
+    if (Current == Dialogue) Field->SetObjectPropertyValue_InContainer(Controller, nullptr);
+    if (!IsValid(Current) || Current == Dialogue)
+        RestoreDialogueGameState(*Controller);
 }
 
 void UReditusSequenceSkipSubsystem::RestoreGameplayInput()
@@ -425,6 +556,7 @@ bool UReditusSequenceSkipSubsystem::HandleKey(const FKey& Key, bool Pressed, boo
     }
     if (Repeat && bConsumeKeyUntilRelease) return true;
     if (!CanCapture()) return false;
+    if (!Repeat) ObserveInputDevice(Key.IsGamepadKey());
     bConsumeKeyUntilRelease = true;
     if (Key == EKeys::Gamepad_RightTrigger && bNeedTriggerRelease) return true;
     if (!Repeat) bKeyHeld = BeginAttempt();
@@ -433,6 +565,7 @@ bool UReditusSequenceSkipSubsystem::HandleKey(const FKey& Key, bool Pressed, boo
 
 bool UReditusSequenceSkipSubsystem::HandleTrigger(float Value)
 {
+    if (Value > .55f && FMath::Abs(Value - LastTriggerValue) > .15f) ObserveInputDevice(true);
     LastTriggerValue = Value;
     if (Value < .2f)
     {
@@ -461,6 +594,7 @@ void UReditusSequenceSkipSubsystem::SetMouseHeld(bool Held)
         if (!bKeyHeld && !bTriggerHeld) { HeldSeconds = 0; HideHoldProgress(); }
         return;
     }
+    ObserveInputDevice(false);
     bMouseHeld = CanCapture() && BeginAttempt();
 }
 
@@ -536,7 +670,7 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
     ClearSequence();
     auto Finished = Player->OnFinished;
     const bool bUseFinishBinding = Finished.Contains(Handoff);
-    DismissSequenceDialogue();
+    DismissSequenceDialogue(SkipController.Get());
     FMovieSceneSequencePlaybackParams EndPosition;
     if (IsValid(Player))
     {

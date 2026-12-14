@@ -121,7 +121,7 @@ private:
 	int32 LastObservedCycle = INDEX_NONE;
 	void ApplyRuntimePhase(const FReditusEnemyPhase& Phase);
 	bool ObserveCombatState();
-	void SetPhaseAIProfile(FName ProfileID);
+	void SetPhaseAIProfile(const FDataTableRowHandle& Profile, FName ProfileID);
 	bool IsOwnerStaggered() const;
 	bool EvaluateTurnPhases();
 	void BeginPhasePresentation(const FReditusEnemyPhase& Phase);
