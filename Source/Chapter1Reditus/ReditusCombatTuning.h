@@ -19,7 +19,7 @@ namespace ReditusCombatTuning
 	constexpr float EasyMaxMPMultiplier = 1.00f;
 	constexpr float EasyAttackMultiplier = 0.80f;
 	constexpr float EasyMagicalAttackMultiplier = 1.00f;
-	constexpr float EasyDefenseMultiplier = 1.00f;
+	constexpr float EasyDefenseMultiplier = 0.80f;
 	constexpr float EasySpeedMultiplier = 1.00f;
 	constexpr float EasyHitMultiplier = 1.00f;
 	constexpr float EasyMagicDefenseMultiplier = 1.00f;

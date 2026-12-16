@@ -5,6 +5,9 @@
 
 namespace ReditusHackTargeting
 {
+    // Populate the target identity only. The Enemy Join result owns the unlock.
+    void PrepareRecruit(AActor* Enemy);
+
     inline FName TargetMode()
     {
         return TEXT("SingleHackRobot");
@@ -59,6 +62,7 @@ namespace ReditusHackTargeting
             HasFlag(Target, TEXT("Is DOT"))) return false;
 
         const FName RecruitID = Recruit->GetPropertyValue_InContainer(Target);
+        if (RecruitID.IsNone()) return false;
         const auto* Roster = FindFProperty<FMapProperty>(Controller->GetClass(), TEXT("PlayerUnitDataID"));
         const auto* Key = Roster ? CastField<FNameProperty>(Roster->KeyProp) : nullptr;
         if (!Key) return false;

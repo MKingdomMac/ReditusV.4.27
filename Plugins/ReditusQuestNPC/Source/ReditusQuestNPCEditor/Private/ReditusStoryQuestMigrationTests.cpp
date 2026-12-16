@@ -3,6 +3,10 @@
 #include "ReditusStoryQuestLibrary.h"
 #include "ReditusQuestCatalog.h"
 #include "ReditusQuestSubsystem.h"
+#include "EdGraphSchema_K2.h"
+#include "Engine/Blueprint.h"
+#include "K2Node_CallFunction.h"
+#include "K2Node_CustomEvent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -15,6 +19,33 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusStorySlotTest,"Reditus.Quests.StoryMigration.LoadSelectedSlot",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FReditusStorySlotTest::RunTest(const FString& Parameters)
+{
+    auto* Instance=LoadObject<UBlueprint>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGGameInstance.BP_JRPGGameInstance"));
+    if (!TestNotNull(TEXT("Game instance"),Instance)) return false;
+    int32 Readers=0;
+    for (auto* Graph:Instance->UbergraphPages) for (auto* Node:Graph->Nodes)
+    {
+        auto* Call=Cast<UK2Node_CallFunction>(Node);
+        if (!Call || Call->GetFunctionName()!=TEXT("ReadStoryQuestSave")) continue;
+        ++Readers;
+        auto* Save=Call->FindPin(TEXT("SaveGameObject"));
+        auto* Exec=Call->FindPin(UEdGraphSchema_K2::PN_Execute);
+        auto* Then=Call->FindPin(UEdGraphSchema_K2::PN_Then);
+        if (!TestTrue(TEXT("A single load event executes the reader"),Exec && Exec->LinkedTo.Num()==1)) return false;
+        auto* Load=Cast<UK2Node_CustomEvent>(Exec->LinkedTo[0]->GetOwningNode());
+        if (!TestTrue(TEXT("LoadThisGame restores quests"),Load && Load->CustomFunctionName==TEXT("LoadThisGame"))) return false;
+        TestTrue(TEXT("Read the selected campaign save"),Save && Save->LinkedTo.Num()==1 &&
+            Save->LinkedTo[0]==Load->FindPin(TEXT("jRPGSaveGame")));
+        TestTrue(TEXT("Continue loading after import"),Then && Then->LinkedTo.Num()==1);
+    }
+    TestEqual(TEXT("One import for each load"),Readers,1);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusStoryMigrationTest,"Reditus.Quests.StoryMigration.RuntimeAndSave",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
@@ -30,7 +61,8 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
         const auto& Row=*reinterpret_cast<const FReditusStoryQuestMigrationRow*>(Pair.Value);
         auto* Class=Row.OriginalQuest.LoadSynchronous();
         const auto* Definition=ReditusQuestCatalog::Definition(Row.Quest);
-        if (!TestTrue(TEXT("Each mapping resolves to an original identity and compiled definition"),Class && Definition)) return false;
+        if (!TestNotNull(*FString::Printf(TEXT("%s original class"),*Pair.Key.ToString()),Class) ||
+            !TestNotNull(*FString::Printf(TEXT("%s compiled definition"),*Pair.Key.ToString()),Definition)) return false;
         const auto* CDO=Class->GetDefaultObject();
         auto* Title=FindFProperty<FTextProperty>(Class,TEXT("name"));
         auto* Description=FindFProperty<FTextProperty>(Class,TEXT("description"));

@@ -1,8 +1,10 @@
 #include "ReditusATBComponent.h"
+#include "../ReditusDifficultyRules.h"
 #include "../Presentation/ReditusAmpPresentationComponent.h"
 #include "ReditusHackTargeting.h"
 #include "ReditusATBCore.h"
 #include "ReditusAmpRules.h"
+#include "ReditusBanditFinale.h"
 #include "ReditusFirstBattleRescue.h"
 #include "../UI/ReditusBattleHUDPresenterComponent.h"
 #include "../ReditusEnemyPhaseComponent.h"
@@ -17,6 +19,156 @@
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/UnrealType.h"
 #include "UObject/StructOnScope.h"
+#include "ReditusStormOpening.h"
+#include "../Data/ReditusEnemyDefinition.h"
+#include "../UI/ReditusTutorialPrivate.h"
+#include "../UI/ReditusMovementPrompt.h"
+#include "../UI/ReditusPartyRosterView.h"
+#include "ReditusTableBuffLibrary.h"
+
+namespace ReditusStorm
+{
+    static TMap<TWeakObjectPtr<UReditusATBComponent>,FOpening> Openings;
+
+    FOpening* Find(UReditusATBComponent* Clock)
+    {
+        return Clock ? Openings.Find(Clock) : nullptr;
+    }
+
+    FOpening* InWorld(const UWorld* World)
+    {
+        for (auto& Pair:Openings)
+            if (Pair.Key.IsValid() && Pair.Key->GetWorld()==World) return &Pair.Value;
+        return nullptr;
+    }
+
+    static int32* Int(AActor* Unit,FName Name)
+    {
+        auto* Prop=IsValid(Unit) ? FindFProperty<FIntProperty>(Unit->GetClass(),Name) : nullptr;
+        return Prop ? Prop->ContainerPtrToValuePtr<int32>(Unit) : nullptr;
+    }
+
+    static FNumericProperty* Element(AActor* Unit,void*& Storage)
+    {
+        auto* Field=FindFProperty<FProperty>(Unit->GetClass(),TEXT("AttackElement"));
+        if (!Field) return nullptr;
+        Storage=Field->ContainerPtrToValuePtr<void>(Unit);
+        if (auto* Enum=CastField<FEnumProperty>(Field)) return Enum->GetUnderlyingProperty();
+        return CastField<FByteProperty>(Field);
+    }
+
+    static void Restore(FOpening& State)
+    {
+        AActor* Air=State.Airloft.Get();
+        if (!Air || State.bBait) return;
+        if (int32* Hit=Int(Air,TEXT("hit"))) *Hit=State.OriginalHit;
+        void* Storage=nullptr;
+        if (auto* Field=Element(Air,Storage)) Field->SetIntPropertyValue(Storage,State.OriginalElement);
+    }
+
+    void End(UReditusATBComponent* Clock)
+    {
+        if (auto* State=Find(Clock)) Restore(*State);
+        Openings.Remove(Clock);
+    }
+
+    static void Begin(UReditusATBComponent& Clock)
+    {
+        for (auto It=Openings.CreateIterator();It;++It) if (!It.Key().IsValid()) It.RemoveCurrent();
+        auto* World=Clock.GetWorld();
+        if (!World || !World->GetMapName().EndsWith(TEXT("Heremus"))) return;
+        FOpening State;
+        State.Clock=&Clock;
+        bool bAugustus=false;
+        int32 Enemies=0;
+        for (const auto& View:Clock.GetUnitStates())
+        {
+            auto* Unit=View.Unit;
+            if (!IsValid(Unit)) continue;
+            auto* Character=FindFProperty<FNameProperty>(Unit->GetClass(),TEXT("CharacterID"));
+            const FName ID=Character ? Character->GetPropertyValue_InContainer(Unit) : NAME_None;
+            if (ID==TEXT("Airloft")) State.Airloft=Unit;
+            if (ID==TEXT("Caeser")) State.Caeser=Unit;
+            if (ID==TEXT("Augustus")) bAugustus=true;
+            if (auto* Enemy=FindFProperty<FNameProperty>(Unit->GetClass(),TEXT("EnemyID")))
+            {
+                ++Enemies;
+                if (Enemy->GetPropertyValue_InContainer(Unit)==TEXT("DeathBoarTutorial") ||
+                    Unit->GetClass()->GetFName()==TEXT("BP_DeathBoarTutorial_C")) State.Boar=Unit;
+            }
+        }
+        if (!State.Airloft.IsValid() || !State.Caeser.IsValid() || !State.Boar.IsValid() || !bAugustus || Enemies!=1) return;
+        APlayerController* Player=nullptr;
+        if (!ReditusMovementPrompt::FindSubsystem(Clock.GetOwner(),Player) || !Player ||
+            !Clock.GetOwner()->FindComponentByClass<UReditusBattleHUDPresenterComponent>()) return;
+        auto* Air=State.Airloft.Get();
+        auto* Hit=Int(Air,TEXT("hit"));
+        auto* Capacity=Int(Air,TEXT("MaxExhaustionPoints"));
+        void* Storage=nullptr;
+        auto* Field=Element(Air,Storage);
+        if (!Hit || !Field || !Capacity || *Capacity<2 || !Int(Air,TEXT("TotalAmpPoints")) ||
+            !Int(State.Caeser.Get(),TEXT("currentMP"))) return;
+        // Match Fire Shot for this opening only, including saves with another weapon.
+        State.OriginalHit=*Hit;
+        State.OriginalElement=Field->GetSignedIntPropertyValue(Storage);
+        *Hit=FMath::Max(999,*Hit);
+        Field->SetIntPropertyValue(Storage,int64(EReditusElementAffinity::Fire));
+        Openings.Add(&Clock,State);
+    }
+
+    int32 GuardOpeningHit(AActor* Unit,int32 RequestedHP)
+    {
+        if (!IsValid(Unit) || !Openings.Num()) return RequestedHP;
+        auto* State=InWorld(Unit->GetWorld());
+        if (!State || State->bBait || State->Boar.Get()!=Unit) return RequestedHP;
+        auto* Current=Int(Unit,TEXT("currentHP"));
+        if (Current && RequestedHP<*Current && State->Clock->GetUnitState(State->Airloft.Get()).Phase==EReditusATBPhase::Executing)
+        {
+            State->bHit=true;
+            return FMath::Max(1,RequestedHP); // Keep the tutorial target alive for Rage Bait.
+        }
+        return RequestedHP;
+    }
+
+    static void FinishTurn(UReditusATBComponent& Clock,AActor* Unit)
+    {
+        auto* State=Find(&Clock);
+        if (!State || State->Speaker()!=Unit) return;
+        auto* Air=State->Airloft.Get();
+        auto* Tank=State->Caeser.Get();
+        auto* Owner=Clock.GetOwner();
+        if (!Air || !Tank || !State->Boar.IsValid()) { End(&Clock); return; }
+        auto Aggro=[](AActor* Actor,FName Name)->float* {
+            auto* P=FindFProperty<FFloatProperty>(Actor->GetClass(),Name);
+            return P ? P->ContainerPtrToValuePtr<float>(Actor) : nullptr;
+        };
+        float* Total=Aggro(Owner,TEXT("Player Party Aggro"));
+        float* Shooter=Aggro(Air,TEXT("Unit Aggro"));
+        float* Defender=Aggro(Tank,TEXT("Unit Aggro"));
+        if (!State->bBait)
+        {
+            if (!State->bHit) return; // A cancelled first action cannot advance the lesson.
+            if (Total && Shooter)
+            {
+                const float Other=FMath::Max(0.f,*Total-*Shooter);
+                *Shooter=FMath::Max(*Shooter,Other*5.f+1.f);
+                *Total=Other+*Shooter;
+            }
+            Restore(*State);
+            State->bBait=true;
+        }
+        else
+        {
+            if (UReditusTableBuffLibrary::GetAggroFocusTarget(Owner)!=Tank) return;
+            if (Shooter && Defender)
+            {
+                *Defender+=*Shooter;
+                *Shooter=0.f;
+            }
+            End(&Clock);
+        }
+    }
+}
 
 namespace
 {
@@ -54,6 +206,7 @@ namespace
         // changed, return the turn instead of opening a different dialogue.
         return ActorList(Encounter,TEXT("enemyUnits")).Contains(Target) &&
             ReditusHackTargeting::CanChooseTarget(Target,Player) &&
+            UReditusPartyRosterView::CanRecruitRobot(Player) &&
             ReditusHackTargeting::SetRecruitmentActive(Player,true);
     }
 
@@ -464,6 +617,67 @@ AActor* UReditusATBComponent::ResolveActor(int32 UnitID) const
     for (const auto& Pair : UnitIDs) if (Pair.Value==UnitID) return Pair.Key;
     return nullptr;
 }
+void UReditusATBComponent::RegisterCaveUnit(AActor* Unit)
+{
+    if (ReditusBandit::IsMacy(Unit))
+    {
+        // Pre-migration enemies have a zero exhaustion cap. Their max stamina
+        // is separate from the AMP meter and must not be spent as AMP.
+        if (auto* Cap=ReditusStorm::Int(Unit,TEXT("MaxExhaustionPoints")))
+            if (*Cap<=0) *Cap=3;
+        return;
+    }
+    if (!ReditusBandit::IsHound(Unit)) return;
+    HoundTurns=0;
+    auto* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
+    const auto* Row=Table ? Table->FindRow<FReditusEnemyDefinition>(TEXT("Cerebus"),TEXT("Cave encounter")) : nullptr;
+    if (!Row) return;
+    auto* Phases=Unit->FindComponentByClass<UReditusEnemyPhaseComponent>();
+    if (!Phases)
+    {
+        Phases=NewObject<UReditusEnemyPhaseComponent>(Unit);
+        Unit->AddInstanceComponent(Phases);
+        Phases->RegisterComponent();
+    }
+    Phases->InitializeFromEnemyDefinition(*Row);
+    auto* Field=FindFProperty<FMapProperty>(Unit->GetClass(),TEXT("Element Affinity"));
+    auto* Map=FindFProperty<FMapProperty>(FReditusEnemyDefinition::StaticStruct(),TEXT("ElementAffinity"));
+    if (Field && Field->SameType(Map))
+        Field->CopyCompleteValue(Field->ContainerPtrToValuePtr<void>(Unit),&Row->ElementAffinity);
+}
+
+void UReditusATBComponent::ChooseCaveAction(FReditusATBAction& Action) const
+{
+    AActor* Unit=Action.Unit;
+    if ((!ReditusBandit::IsHound(Unit) && !ReditusBandit::IsMacy(Unit)) ||
+        !Action.TargetMode.IsNone() || Action.Targets.Num()!=1 ||
+        (Action.Kind!=EReditusATBActionKind::Skill && Action.Kind!=EReditusATBActionKind::Attack) ||
+        ReadBool(Unit,TEXT("Is Confused")) || ReadBool(Unit,TEXT("IsCharmed??")) ||
+        ReadBool(Unit,TEXT("IsBerserk??")) || ReadBool(Unit,TEXT("IsTaunted"))) return;
+    if (ReditusBandit::IsMacy(Unit))
+    {
+        // The player tech signals OnOverdriveUsed. Its enemy counterpart
+        // delivers the same two hits and signals OnSkillUsed to the ATB lane.
+        if (ReadBool(Unit,TEXT("CanEnterOverdrive")) && ReadBool(Unit,TEXT("OverdriveEntered")))
+            ReditusBandit::ForceSkill(Action,TEXT("MacyOverdrive"));
+        return;
+    }
+    for (const auto& Pair:UnitIDs)
+    {
+        AActor* Ally=Pair.Key;
+        if (!ReditusBandit::IsMacy(Ally)) continue;
+        if (ReditusBandit::ShouldLick(HoundTurns,UnitAlive(Ally) && !ReadBool(Ally,TEXT("IsDead?")),
+            ReditusBandit::Protected(Ally),int32(ReadNumber(Unit,TEXT("currentMP"),0))))
+        {
+            ReditusBandit::ForceSkill(Action,TEXT("Lick"));
+            Action.Targets={Ally};
+            Action.TargetMode=TEXT("CaveProtect");
+        }
+        return;
+    }
+}
+
+
 bool UReditusATBComponent::RegisterUnit(AActor* Unit,float FallbackSpeed)
 {
     if (bStopping || !UnitAlive(Unit) || UnitIDs.Contains(Unit) || NextUnitID==MAX_int32) return false;
@@ -471,6 +685,12 @@ bool UReditusATBComponent::RegisterUnit(AActor* Unit,float FallbackSpeed)
     const double UnitSpeed=bReadLiveSpeed ? ReadNumber(Unit,SpeedProperty,FallbackSpeed) : FallbackSpeed;
     if (!Scheduler->Add(Identity,UnitSpeed,Tuning.InitialGauge)) return false;
     UnitIDs.Add(Unit,Identity);
+    if (bRunning && !IsLegacyPlayer(Unit))
+    {
+        UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+        ReditusHackTargeting::PrepareRecruit(Unit);
+    }
+    RegisterCaveUnit(Unit);
     if (IsLegacyPlayer(Unit))
     {
         InitializeMissingPlayerStaminaCap(Unit);
@@ -537,7 +757,16 @@ bool UReditusATBComponent::StartATB()
         UE_LOG(LogTemp,Warning,TEXT("Reditus ATB: bind cycle-start, execute-action and cycle-end handlers before Start ATB."));
         return false;
     }
+    // Some encounters register enemies before the Blueprint finishes assigning
+    // difficulty and level stats. Wait until all opening units are initialized.
+    for (const auto& Pair : UnitIDs)
+        if (!IsLegacyPlayer(Pair.Key))
+        {
+            UReditusDifficultyRules::FinalizeEnemyDefense(Pair.Key);
+            ReditusHackTargeting::PrepareRecruit(Pair.Key);
+        }
     bRunning=true; PulseElapsed=0.0;
+    ReditusStorm::Begin(*this);
     if (auto* Presentation=GetOwner()->FindComponentByClass<UReditusAmpPresentationComponent>()) Presentation->ResetActionCameraHistory();
     return true;
 }
@@ -545,6 +774,7 @@ void UReditusATBComponent::StopATB()
 {
     if (bStopping) return;
     bStopping=true;
+    ReditusStorm::End(this);
     ++ClockEpoch;
     bRunning=false;
     bEscapeChallengeHeld=false; EscapeHoldToken=INDEX_NONE; EscapeRecoveryRemaining=0.0;
@@ -721,6 +951,14 @@ void UReditusATBComponent::NotifyReady(AActor* Unit,int32 CycleToken)
             // The Blueprint callback may have stopped the clock or removed
             // the actor. Never send Ready for the old cycle in that case.
             if (!IsStillReady()) return;
+        }
+    }
+    if (auto* Lesson=ReditusStorm::Find(this))
+    {
+        if (Lesson->Speaker()==Unit)
+        {
+            auto* Points=ReditusStorm::Int(Unit,Lesson->bBait ? TEXT("currentMP") : TEXT("TotalAmpPoints"));
+            if (Points) *Points=FMath::Max(*Points,Lesson->bBait ? 10 : 2);
         }
     }
     if (IsConfusedPlayer(Unit)) QueueConfusedAction(Unit);
@@ -1044,6 +1282,13 @@ bool UReditusATBComponent::RevalidateActionTargets(FReditusATBAction& Action) co
         }
         return true;
     }
+    if (Action.TargetMode==TEXT("CaveProtect"))
+    {
+        AActor* Macy=Action.Targets.Num()==1 ? Action.Targets[0] : nullptr;
+        return ReditusBandit::IsMacy(Macy) && UnitIDs.Contains(Macy) && UnitAlive(Macy) &&
+            !ReadBool(Macy,TEXT("IsDead?")) && !ReditusBandit::Protected(Macy) &&
+            ReadNumber(Action.Unit,TEXT("currentMP"),0)>=15;
+    }
     static const FName LivingAlly(TEXT("SingleLivingAlly"));
     static const FName AllLivingAllies(TEXT("AllLivingAllies"));
     if (Action.TargetMode!=LivingAlly && Action.TargetMode!=AllLivingAllies) return true;
@@ -1123,13 +1368,31 @@ bool UReditusATBComponent::SubmitAction(const FReditusATBAction& Action,int32& A
     if (!CanIssueCommands(Action.Unit)) return false;
     return SubmitReadyAction(Action,ActionToken,PreparationOverride);
 }
-bool UReditusATBComponent::SubmitReadyAction(const FReditusATBAction& Action,int32& ActionToken,float PreparationOverride)
+bool UReditusATBComponent::SubmitReadyAction(const FReditusATBAction& Request,int32& ActionToken,float PreparationOverride)
 {
+    FReditusATBAction Action=Request;
+    ChooseCaveAction(Action);
     ActionToken=INDEX_NONE;
     const int32* Identity=UnitIDs.Find(Action.Unit);
     if (!Identity || !CanSubmitReadyAction(Action.Unit) || !FMath::IsFinite(PreparationOverride)) return false;
     int32 CommittedAmp = FMath::Max(0, Action.AmpCommitted);
-    const bool bProfiledEnemy = TryResolveProfiledEnemyAmp(Action, CommittedAmp);
+    if (const auto* Lesson=ReditusStorm::Find(this))
+    {
+        if (Action.Unit!=Lesson->Speaker() || Action.Targets.Num()!=1) return false;
+        if (Lesson->bBait)
+        {
+            if (Action.Kind!=EReditusATBActionKind::Skill || Action.ActionID!=TEXT("RageBait") || Action.Targets[0]!=Action.Unit) return false;
+        }
+        else if (Action.Kind!=EReditusATBActionKind::Attack || Action.Targets[0]!=Lesson->Boar.Get() || CommittedAmp!=2) return false;
+    }
+    bool bProfiledEnemy = TryResolveProfiledEnemyAmp(Action, CommittedAmp);
+    if (ReditusBandit::IsMacy(Action.Unit) && Action.TargetMode.IsNone() &&
+        (Action.Kind==EReditusATBActionKind::Attack || Action.Kind==EReditusATBActionKind::Skill))
+    {
+        bProfiledEnemy=true;
+        CommittedAmp=ReditusBandit::Amp(int32(ReadNumber(Action.Unit,TEXT("TotalAmpPoints"),0)),
+            ReadBool(Action.Unit,TEXT("Easy Difficulty ")));
+    }
     const float Preparation=PreparationOverride>=0.f ? PreparationOverride : GetPreparationTime(Action);
     const int32 Token=Scheduler->Submit(*Identity,Preparation);
     if (Token<0) return false;
@@ -1180,6 +1443,8 @@ bool UReditusATBComponent::CompleteAction(int32 ActionToken)
     // ATB actions can bypass the legacy command nodes that turn off AMP FX.
     if (FReditusATBAction* Action=PendingActions.Find(ActionToken))
     {
+        if (Action->bExecutionDispatched && ReditusBandit::IsHound(Action->Unit))
+            HoundTurns=Action->ActionID==TEXT("Lick") ? 0 : FMath::Min(3,HoundTurns+1);
         FinishQueuedHack(GetOwner(),*Action);
         ClearEnemyAmpParticle(*Action);
         ClearAmpParticle(Action->Unit);
@@ -1229,6 +1494,7 @@ bool UReditusATBComponent::CompleteCycleEnd(AActor* Unit,int32 CycleToken)
     const int32 Token=State->Action;
     const bool bFrozen=bFreezeLegacyStagger && (State->CommandBlocked || IsUnitStaggered(Unit));
     if (!Scheduler->CompleteEnd(*Identity,CycleToken,CoreSettings(Tuning,bFreezeLegacyStagger))) return false;
+    ReditusStorm::FinishTurn(*this,Unit);
     PendingActions.Remove(Token);
     ExecutionInterruptRequests.Remove(Token);
     if (bAdvanceLegacyStaggerOnCycleEnd && !bFrozen) AdvanceLegacyStaggerRecovery(Unit);
@@ -1314,6 +1580,9 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
     }
     if (IsValid(Copy.Unit)) if (auto* Phases=Copy.Unit->FindComponentByClass<UReditusEnemyPhaseComponent>())
         Phases->NotifyActionExecuting(Copy.ActionID,Copy.LegacyClass);
+    if (ReditusBandit::IsMacy(Copy.Unit) && Copy.ActionID==TEXT("MacyOverdrive"))
+        if (auto* Reset=Copy.Unit->FindFunction(TEXT("ResetOverdrivePoints")))
+            if (Reset->NumParms==0) Copy.Unit->ProcessEvent(Reset,nullptr);
     OnExecuteActionRequested.Broadcast(Copy);
 }
 
@@ -1322,6 +1591,13 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
     Super::TickComponent(DeltaTime,TickType,ThisTickFunction);
     if (!bRunning || IsBattleClockPaused()) return;
     const uint64 TickEpoch=ClockEpoch;
+    auto* Lesson=ReditusStorm::Find(this);
+    if (Lesson && (!UnitAlive(Lesson->Airloft.Get()) || !UnitAlive(Lesson->Caeser.Get()) ||
+        !UnitAlive(Lesson->Boar.Get()) || !UnitIDs.Contains(Lesson->Speaker()) || IsConfusedPlayer(Lesson->Speaker())))
+    {
+        ReditusStorm::End(this);
+        Lesson=nullptr;
+    }
     TArray<AActor*> Removed;
     for (const auto& Pair : UnitIDs)
     {
@@ -1331,6 +1607,15 @@ void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAc
         const double LiveSpeed=Override ? *Override : bReadLiveSpeed ? ReadNumber(Pair.Key,SpeedProperty,State ? State->Speed : 0.0) : State ? State->Speed : 0.0;
         Scheduler->SetSpeed(Pair.Value,LiveSpeed);
         UpdateTimingRates(Pair.Key,Pair.Value);
+        // UpdateTimingRates restores the normal rates every tick after the lesson.
+        if (Lesson)
+        {
+            if (auto* Entry=Scheduler->Find(Pair.Value))
+            {
+                if (Pair.Key!=Lesson->Speaker()) Entry->PauseGauge=true;
+                else if (Entry->State==ReditusATBCore::Phase::Filling) Entry->Gauge=1.0;
+            }
+        }
     }
     for (AActor* Unit : Removed)
     {

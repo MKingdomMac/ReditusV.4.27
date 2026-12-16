@@ -167,6 +167,15 @@ void UReditusMovementPromptWidget::SetGuidedPrompt(const FText& Caption, UTextur
     RefreshCard();
 }
 
+void UReditusMovementPromptWidget::SetFieldPrompt(const FText& Caption, const FText& KeyText)
+{
+    Card = ECard::Field;
+    GuidedCaption = Caption;
+    CurrentGlyph = nullptr;
+    KeyLabel = KeyText;
+    RefreshCard();
+}
+
 void UReditusMovementPromptWidget::SetDialogue(const FText& Title, const FText& Message, bool bShowShield,
     const FText& ActionCaption, int32 StaminaExampleMax)
 {
@@ -261,6 +270,7 @@ void UReditusMovementPromptWidget::RefreshCard()
     const bool bDialogue = Card == ECard::Dialogue;
     const bool bBlock = Card == ECard::Block;
     const bool bGuided = Card == ECard::Guided;
+    const bool bField = Card == ECard::Field;
     SetVisibility(bDialogue || bGuided ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::HitTestInvisible);
     Scrim->SetVisibility(bDialogue || bGuided ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     Scrim->SetRenderOpacity(bGuided ? .24f : 1.f);
@@ -293,14 +303,19 @@ void UReditusMovementPromptWidget::RefreshCard()
     PromptPlacement->SetAlignment(FVector2D(.5f, bBlock || bGuided ? .5f : 1.f));
     PromptPlacement->SetPosition(FVector2D(0.f, bBlock || bGuided ? 0.f : -65.f));
     ReditusTutorialWidgets::RefreshControl(*GlyphBounds, *GlyphImage, *KeyCap, *KeyCaption,
-        CurrentGlyph, KeyLabel, bBlock || bGuided);
+        CurrentGlyph, KeyLabel, bBlock || bGuided || bField);
+    if (bField)
+    {
+        PromptCaption->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 18));
+        PromptCaption->SetAutoWrapText(true);
+    }
 
     FText Caption = NSLOCTEXT("ReditusMovementPrompt", "Move", "Move");
     if (bBlock)
     {
         Caption = NSLOCTEXT("ReditusMovementPrompt", "BlockNow", "Block now");
     }
-    else if (bGuided)
+    else if (bGuided || bField)
     {
         Caption = GuidedCaption;
     }

@@ -6,6 +6,7 @@
 #if __has_include("../ATB/ReditusATBComponent.h")
 #include "../ATB/ReditusATBComponent.h"
 #include "../ATB/ReditusHackTargeting.h"
+#include "../ATB/ReditusStormOpening.h"
 #include "ReditusPartyRosterView.h"
 #define REDITUS_HUD_HAS_ATB 1
 #else
@@ -22,6 +23,8 @@
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Engine/DataTable.h"
+#include "Engine/Level.h"
+#include "Engine/LevelScriptActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Engine/Texture2D.h"
@@ -405,6 +408,20 @@ namespace
         Field->ContainerPtrToValuePtr<FMulticastScriptDelegate>(Encounter)->AddUnique(HandlerBinding);
     }
 
+    // The Wedge encounter binds AfterBattleDrama on the Heremus level script.
+    // It calls EnemyWon(true) and owns the loss sequence, ejection and gold loss.
+    // Check the live binding so ordinary fights on the same map still end normally.
+    bool HasOutpostLossSequence(AActor* Encounter)
+    {
+        if (!IsValid(Encounter) || !Encounter->GetLevel() ||
+            UGameplayStatics::GetCurrentLevelName(Encounter,true)!=TEXT("Heremus")) return false;
+        const auto* Script=Encounter->GetLevel()->GetLevelScriptActor();
+        const auto* Field=CastField<FMulticastInlineDelegateProperty>(Property(Encounter,TEXT("OnBattleOver")));
+        static const FName Handler(TEXT("AfterBattleDrama"));
+        return IsValid(Script) && Field &&
+            Field->ContainerPtrToValuePtr<FMulticastScriptDelegate>(Encounter)->Contains(Script,Handler);
+    }
+
     bool HasLegacyDefeatDialogue(UObject* WorldContext)
     {
         TArray<UUserWidget*> Widgets;
@@ -555,6 +572,25 @@ namespace
         for (TFieldIterator<FProperty> It(Struct); It; ++It)
             if (It->GetFName()==FieldName || It->GetName().StartsWith(Prefix)) return *It;
         return nullptr;
+    }
+
+    // The outpost sends the party back into the field after a wipe. Leaving
+    // everyone at zero would start the next fight without a living unit.
+    void RecoverOutpostParty(APlayerController* Player)
+    {
+        auto* Roster=CastField<FMapProperty>(Property(Player,TEXT("PlayerUnitDataID")));
+        auto* Unit=Roster ? CastField<FStructProperty>(Roster->ValueProp) : nullptr;
+        if (!Unit || !CastField<FNameProperty>(Roster->KeyProp)) return;
+        auto* Health=CastField<FIntProperty>(GeneratedStructField(Unit->Struct,TEXT("currentHP")));
+        if (!Health) return;
+        FScriptMapHelper Rows(Roster,Roster->ContainerPtrToValuePtr<void>(Player));
+        for (FName ID:Names(Player,TEXT("ActivePartyCharacterIDs")))
+        {
+            if (ID.IsNone()) continue;
+            void* Row=Rows.FindValueFromHash(&ID);
+            if (Row && Health->GetPropertyValue_InContainer(Row)<=0)
+                Health->SetPropertyValue_InContainer(Row,1);
+        }
     }
 
     struct FHUDTableRow
@@ -875,6 +911,16 @@ namespace
     }
 #endif
 
+    // Salt Shot's legacy rejection path assumes BP_AugustusPlayerUnit and
+    // cannot finish a queued action for a data-driven BP_PlayerUnitBase.
+    // Mirror BP_UnitBase.IsRangeUnit before reserving a turn. Its two
+    // inputs are the live ranged flag and AttackAnimation.NewEnumerator2.
+    bool MissingRangedWeapon(AActor* Unit,FName ID)
+    {
+        if (ID!=TEXT("SaltBulletSkill")) return false;
+        return !Boolean(Unit,TEXT("IsRangedUnit")) && Number(Unit,TEXT("AttackAnimation"))!=2;
+    }
+
     bool CanUseATBListEntry(AActor* Unit,EReditusHUDCommand Command,const FHUDTableRow& Row,
         const FText* PartnerMessage=nullptr)
     {
@@ -891,9 +937,48 @@ namespace
             const auto Requirement=PartnerMessage ? *PartnerMessage : OverdrivePartnerMessage(Unit,Row.ID);
             if (!Requirement.IsEmpty()) return false;
         }
+        if (MissingRangedWeapon(Unit,Row.ID)) return false;
         const int32 Cost=Row.Int(TEXT("MPCost"));
         return Cost>=0 && Number(Unit,TEXT("currentMP"),-1)>=Cost;
     }
+
+#if WITH_DEV_AUTOMATION_TESTS
+    IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusSaltShotTest,"Reditus.Equipment.SaltShot",
+        EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    bool FReditusSaltShotTest::RunTest(const FString&)
+    {
+        auto* UnitClass=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/PlayerUnits/BP_PlayerUnitBase.BP_PlayerUnitBase_C"));
+        auto* Skills=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Skills.DT_Skills"));
+        const FHUDTableRow Salt(Skills,TEXT("SaltBulletSkill"));
+        if (!TestTrue(TEXT("Load the shared player class and Salt Shot"),UnitClass && Salt.Data)) return false;
+        auto* World=UWorld::CreateWorld(EWorldType::Game,false);
+        if (!TestNotNull(TEXT("Test world"),World)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+        FActorSpawnParameters Spawn;
+        Spawn.bDeferConstruction=true;
+        auto* Unit=World->SpawnActor<AActor>(UnitClass,FTransform::Identity,Spawn);
+        if (!TestNotNull(TEXT("Battle unit"),Unit)) return false;
+        auto* Ranged=FindFProperty<FBoolProperty>(UnitClass,TEXT("IsRangedUnit"));
+        auto* MP=FindFProperty<FIntProperty>(UnitClass,TEXT("currentMP"));
+        auto* Animation=FindFProperty<FByteProperty>(UnitClass,TEXT("AttackAnimation"));
+        if (!TestTrue(TEXT("Equipment and mana fields"),Ranged && MP && Animation)) return false;
+        MP->SetPropertyValue_InContainer(Unit,50);
+        Ranged->SetPropertyValue_InContainer(Unit,false);
+        Animation->SetPropertyValue_InContainer(Unit,0);
+        auto Allowed=[&](){return CanUseATBListEntry(Unit,EReditusHUDCommand::Tech,Salt);};
+        TestFalse(TEXT("No rifle at the wreck"),Allowed());
+        TestFalse(TEXT("Unrelated skills retain their own rules"),MissingRangedWeapon(Unit,TEXT("Analyze")));
+        Ranged->SetPropertyValue_InContainer(Unit,true);
+        TestTrue(TEXT("Ranged equipment enables Salt Shot"),Allowed());
+        Ranged->SetPropertyValue_InContainer(Unit,false);
+        Animation->SetPropertyValue_InContainer(Unit,2);
+        TestTrue(TEXT("Ranged animation also qualifies"),Allowed());
+        MP->SetPropertyValue_InContainer(Unit,0);
+        TestFalse(TEXT("The usual MP check still applies"),Allowed());
+        return true;
+    }
+#endif
 
     int32 LiveItemCount(UObject* PlayerController,FName ID,int32 Fallback)
     {
@@ -1026,6 +1111,7 @@ namespace
     }
 }
 
+#include "ReditusAnalyzePrivate.h"
 #if REDITUS_HUD_HAS_ATB
 #include "ReditusHackNegotiationPrivate.h"
 #endif
@@ -1497,8 +1583,15 @@ void UReditusBattleHUDPresenterComponent::RefreshNativeMenuEntries(bool bOpen)
             Entry.bEnabled=Entry.bEnabled && Inner->GetIsEnabled();
 #if REDITUS_HUD_HAS_ATB
         if (bUsingATB)
+        {
             Entry.bEnabled=Entry.bEnabled && CanUseATBListEntry(NativeMenuOwner,NativeMenuCommand,
                 FHUDTableRow(DisplayTable,DataID),&PartnerMessage);
+            if (!Items && !Entry.bEnabled && MissingRangedWeapon(NativeMenuOwner,DataID))
+            {
+                Entry.Detail=NSLOCTEXT("ReditusHUD","NeedsRifle","NO RIFLE");
+                Entry.Description=NSLOCTEXT("ReditusHUD","SaltShotRequiresRifle","Equip a ranged weapon to use Salt Shot. Choose Attack or Defend this turn.");
+            }
+        }
 #endif
         Entries.Add(Entry);
     }
@@ -1730,6 +1823,23 @@ bool UReditusBattleHUDPresenterComponent::RouteATBListTargetInput(FName ActionNa
 #endif
 }
 
+bool UReditusBattleHUDPresenterComponent::SubmitTutorialRageBait(AActor* Unit)
+{
+#if REDITUS_HUD_HAS_ATB
+    const auto* Lesson=ReditusStorm::Find(RunningATB(GetOwner()));
+    if (!Lesson || !Lesson->bBait || Lesson->Speaker()!=Unit) return false;
+    if (!IsValid(SkillDescriptions))
+        SkillDescriptions=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Skills.DT_Skills"));
+    if (!IsValid(SkillDescriptions) || !SkillDescriptions->FindRowUnchecked(TEXT("RageBait"))) return false;
+    const FHUDTableRow Row(SkillDescriptions,TEXT("RageBait"));
+    auto* Skill=Row.Class(TEXT("LegacySkill"));
+    return Skill && SubmitATBListAction(Unit,TEXT("RageBait"),EReditusHUDCommand::Tech,
+        Skill,{Unit},TEXT("SingleLivingAlly"));
+#else
+    return false;
+#endif
+}
+
 bool UReditusBattleHUDPresenterComponent::SubmitATBListAction(AActor* Unit,FName ID,EReditusHUDCommand Command,
     UClass* LegacyClass,const TArray<AActor*>& TargetUnits,FName TargetMode)
 {
@@ -1947,6 +2057,7 @@ void UReditusBattleHUDPresenterComponent::TickComponent(float DeltaTime,ELevelTi
 void UReditusBattleHUDPresenterComponent::ResetTrackedEncounter()
 {
     TrackedEncounter.Reset();
+    bTrackedAggroBoar=false;
     TrackedEncounterUnits.Reset();
     bTrackingEncounter=false;
     bStoppedClockForExit=false;
@@ -1970,7 +2081,12 @@ void UReditusBattleHUDPresenterComponent::TrackLegacyEncounter(AActor* Encounter
     static const FName Rosters[]={TEXT("enemyUnits"),TEXT("playerUnits"),TEXT("AllUnits")};
     for (FName Roster:Rosters)
         for (AActor* Unit:Actors(Encounter,Roster))
+        {
+            if (IsValid(Unit) && !bTrackedAggroBoar && (NameValue(Unit,TEXT("EnemyID"))==TEXT("DeathBoarTutorial") ||
+                Unit->GetClass()->GetFName()==TEXT("BP_DeathBoarTutorial_C")))
+                bTrackedAggroBoar=UGameplayStatics::GetCurrentLevelName(this,true)==TEXT("Heremus");
             TrackedEncounterUnits.Add(TWeakObjectPtr<AActor>(Unit));
+        }
 }
 
 void UReditusBattleHUDPresenterComponent::FinishConfirmedDefeat()
@@ -1997,6 +2113,11 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedDefeat()
         HostedRootVisibility=ESlateVisibility::Collapsed;
         HostedRootOpacity=0.f;
     }
+    if (HasOutpostLossSequence(Encounter))
+    {
+        RecoverOutpostParty(Player);
+        return;
+    }
     if (HasLegacyDefeatDialogue(this)) return;
     // The original event fades the theme and calls EnemyWon(false), which owns
     // BP_DefeatDialogue, its camera, animation and focus/continue behavior.
@@ -2008,10 +2129,11 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedDefeat()
 
 bool UReditusBattleHUDPresenterComponent::TryBeginRecordedBattleResult(AActor* BattleController)
 {
-    // Compatibility for the short-lived installer gate. Until its node is
-    // removed, always forward the original event without inspecting the result,
-    // consuming a receipt, or starting a replacement victory path.
-    return IsValid(BattleController);
+    // Some controller Blueprints also call OnBattleOver directly. Keep both
+    // entry points from replaying EnemyWon(false) over the level's cutscene.
+    if (!IsValid(BattleController)) return false;
+    return Number(BattleController,TEXT("battleResult"),-1.0)!=1.0 ||
+        !HasOutpostLossSequence(Cast<AActor>(ObjectValue(BattleController,TEXT("currentBattle"))));
 }
 
 void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
@@ -2071,6 +2193,7 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
     AActor* ExplorePawn=Cast<AActor>(ObjectValue(Controller,TEXT("exploreCharacter")));
     AActor* ControlledPawn=Player->GetPawn();
     const auto Units=MoveTemp(TrackedEncounterUnits);
+    const bool bTeachCloak=Result==0 && bTrackedAggroBoar;
     ResetTrackedEncounter(); // Consume before callbacks; cleanup is idempotent.
 #if REDITUS_HUD_HAS_ATB
     if (Result==3)
@@ -2113,6 +2236,12 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
     }
     if (FinalEncounter==Encounter || !IsValid(FinalEncounter))
         SetObjectValue(Controller,TEXT("currentBattle"),nullptr);
+    if (bTeachCloak)
+    {
+        APlayerController* LocalController=nullptr;
+        if (auto* Lessons=ReditusMovementPrompt::FindSubsystem(Controller,LocalController))
+            Lessons->QueueCloakLesson(*LocalController);
+    }
 }
 
 void UReditusBattleHUDPresenterComponent::ClearEnemyMenuSlowdown()
@@ -2547,6 +2676,7 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     if (!IsValid(HUD) || bRefreshing) return;
     TGuardValue<bool> Guard(bRefreshing,true);
     AActor* Controller=GetOwner();
+    ReditusAnalyze::Refresh(*HUD,Controller,Boolean(Controller,TEXT("isBattleOver")) ? nullptr : ObjectValue(Controller,TEXT("currentBattle")));
     if (Boolean(Controller,TEXT("isBattleOver")))
     {
         ReleaseAggroIndicators();
@@ -2560,7 +2690,8 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
 #if REDITUS_HUD_HAS_ATB
     UWorld* World = Controller->GetWorld();
     if (World && World->GetMapName().EndsWith(TEXT("RediitCamp")) && RunningATB(Controller)
-        && ReditusHackTargeting::HasFlag(Player, TEXT("AirloftHackTutorial")))
+        && ReditusHackTargeting::HasFlag(Player, TEXT("AirloftHackTutorial"))
+        && UReditusPartyRosterView::CanRecruitRobot(Player))
     {
         APlayerController* LocalController = nullptr;
         auto* Lessons = ReditusMovementPrompt::FindSubsystem(Controller, LocalController);
@@ -2879,6 +3010,8 @@ bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,ERed
             else if (!CanUseATBListEntry(Unit,Command,Row) || Boolean(Unit,TEXT("isInputBlocked")) ||
                 Boolean(Unit,TEXT("Is Confused")) || Boolean(Unit,TEXT("IsBerserk??")))
                 Message=NSLOCTEXT("ReditusHUD","HackCannotUse","Airloft cannot use Hack right now.");
+            else if (!UReditusPartyRosterView::CanRecruitRobot(Player))
+                Message=NSLOCTEXT("ReditusHUD","HackRosterFull","No room for another robot. Free a slot in Party before using Hack.");
             else if (BeginATBListTargeting(Unit,HackID,Command)) return true;
             else Message=NSLOCTEXT("ReditusHUD","HackNoTargets","No eligible robots in this battle.");
 

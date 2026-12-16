@@ -263,6 +263,53 @@ namespace ReditusStoryMigration
         }
         return true;
     }
+    // The menu and the in-game loader both pass the chosen save to LoadThisGame.
+    // The game instance's own LoadGameFromSlot reads BP_AudioSaveFile.
+    bool HookStoryLoad(UBlueprint* BP)
+    {
+        UK2Node_CustomEvent* Load=nullptr;
+        UK2Node_CallFunction* Read=nullptr;
+        for (auto* Graph:BP->UbergraphPages) for (auto* Node:Graph->Nodes)
+        {
+            auto* Event=Cast<UK2Node_CustomEvent>(Node);
+            if (Event && Event->CustomFunctionName==TEXT("LoadThisGame")) Load=Event;
+            auto* Function=Cast<UK2Node_CallFunction>(Node);
+            if (Function && Function->GetFunctionName()==TEXT("ReadStoryQuestSave"))
+            {
+                if (Read) return Fail(TEXT("Multiple story save readers in the game instance."));
+                Read=Function;
+            }
+        }
+        auto* Start=Pin(Load,UEdGraphSchema_K2::PN_Then);
+        auto* Slot=Pin(Load,TEXT("jRPGSaveGame"));
+        if (!Start || !Slot || Start->LinkedTo.Num()!=1) return Fail(TEXT("Unexpected LoadThisGame event."));
+        if (Read)
+        {
+            auto* In=Pin(Read,UEdGraphSchema_K2::PN_Execute);
+            auto* SaveObject=Pin(Read,TEXT("SaveGameObject"));
+            auto* Out=Pin(Read,UEdGraphSchema_K2::PN_Then);
+            if (!In || !SaveObject || !Out || In->LinkedTo.Num()!=1 || SaveObject->LinkedTo.Num()!=1 || Out->LinkedTo.Num()!=1)
+                return Fail(TEXT("Unexpected quest restore wiring."));
+            if (In->LinkedTo[0]==Start && SaveObject->LinkedTo[0]==Slot) return true;
+            // Upgrade only the known old audio hookup. Preserve its downstream cast.
+            auto* Old=Cast<UK2Node_CallFunction>(In->LinkedTo[0]->GetOwningNode());
+            auto* Name=Pin(Old,TEXT("SlotName"));
+            if (!Name || Name->DefaultValue!=TEXT("BP_AudioSaveFile") || Old->GetFunctionName()!=TEXT("LoadGameFromSlot")
+                || SaveObject->LinkedTo[0]->GetOwningNode()!=Old)
+                return Fail(TEXT("Unexpected previous quest save source."));
+            In->BreakAllPinLinks();
+            if (!Move(Out,Pin(Old,UEdGraphSchema_K2::PN_Then))) return false;
+            FBlueprintEditorUtils::RemoveNode(BP,Read,true);
+        }
+        auto* Reader=Call(Load->GetGraph(),TEXT("ReadStoryQuestSave"),Load->NodePosX,Load->NodePosY);
+        Load->NodePosX-=384;
+        if (!Reader || !Link(Slot,Pin(Reader,TEXT("SaveGameObject"))) ||
+            !Move(Start,Pin(Reader,UEdGraphSchema_K2::PN_Then)) ||
+            !Link(Start,Pin(Reader,UEdGraphSchema_K2::PN_Execute))) return false;
+        ++Changes;
+        return true;
+    }
+
     bool SaveHooks(UBlueprint* BP)
     {
         TArray<UEdGraph*> Graphs; BP->GetAllGraphs(Graphs);
@@ -283,14 +330,6 @@ namespace ReditusStoryMigration
                             !Link(Pin(N,UEdGraphSchema_K2::PN_Then),Pin(Guard,UEdGraphSchema_K2::PN_Execute)) ||
                             !Link(Pin(N,UEdGraphSchema_K2::PN_ReturnValue),Pin(Guard,UEdGraphSchema_K2::PN_Condition)) ||
                             !Link(Pin(Guard,UEdGraphSchema_K2::PN_Then),Pin(Old,UEdGraphSchema_K2::PN_Execute))) return false;
-                        ++Changes;
-                    }
-                    if (Name==TEXT("LoadGameFromSlot"))
-                    {
-                        auto* N=Call(G,TEXT("ReadStoryQuestSave"),Old->NodePosX+250,Old->NodePosY);
-                        if (!N || !Link(Pin(Old,UEdGraphSchema_K2::PN_ReturnValue),Pin(N,TEXT("SaveGameObject"))) ||
-                            !Move(Pin(Old,UEdGraphSchema_K2::PN_Then),Pin(N,UEdGraphSchema_K2::PN_Then)) ||
-                            !Link(Pin(Old,UEdGraphSchema_K2::PN_Then),Pin(N,UEdGraphSchema_K2::PN_Execute))) return false;
                         ++Changes;
                     }
                 }
@@ -436,7 +475,7 @@ namespace ReditusStoryMigration
             if (Args.Num() && !Path.Contains(Args[0])) continue;
             auto* BP=LoadObject<UBlueprint>(nullptr,*Path); if (!BP) { Fail(TEXT("Missing Blueprint ")+Path); return; }
             const FString Version=BP->GetOutermost()->GetMetaData()->GetValue(BP,TEXT("ReditusStoryCallsVersion"));
-            if (Version==TEXT("3")) continue;
+            if (Version==TEXT("3") && Path!=InstancePath) continue;
             const bool HasFoundation=!Version.IsEmpty();
             if (!Backup(BP->GetOutermost())) return;
             const FScopedTransaction Transaction(FText::FromString(TEXT("Migrate story quest calls")));
@@ -477,7 +516,8 @@ namespace ReditusStoryMigration
                     if (!WrapEvents(BP)) { GEditor->UndoTransaction(false); return; }
                 }
             }
-            if (Path==InstancePath && !HasFoundation && !SaveHooks(BP)) { GEditor->UndoTransaction(false); return; }
+            if (Path==InstancePath && ((!HasFoundation && !SaveHooks(BP)) || !HookStoryLoad(BP)))
+            { GEditor->UndoTransaction(false); return; }
             if (Changes==Before) { CollectGarbage(RF_NoFlags); continue; }
             if (!CompileSave(BP)) { GEditor->UndoTransaction(false); return; }
             SavedPaths.Add(Path);

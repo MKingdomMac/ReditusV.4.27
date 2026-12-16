@@ -736,6 +736,7 @@ bool FTileMapEdMode::ApplyActiveToolAtRay(
 			.GetSafeNormal();
 		const bool bShouldPaint =
 			ActiveTool == ETileMapCursorTool::PaintPath;
+		const bool bAlreadyPainted = TerrainActor->HasPaintedPath(CurrentPosition);
 
 		if (
 			!TerrainActor->IsContinuousSurfaceBlock(CurrentPosition) ||
@@ -743,7 +744,8 @@ bool FTileMapEdMode::ApplyActiveToolAtRay(
 				CurrentPosition + FIntVector(0, 0, 1)
 			) ||
 			LocalHitNormal.Z <= 0.25f ||
-			TerrainActor->HasPaintedPath(CurrentPosition) == bShouldPaint
+			(!bShouldPaint && !bAlreadyPainted) ||
+			(bShouldPaint && bAlreadyPainted && TerrainActor->GetPaintedPathStyle(CurrentPosition) == PathBrushStyle)
 			)
 		{
 			return false;
@@ -753,7 +755,8 @@ bool FTileMapEdMode::ApplyActiveToolAtRay(
 
 		const bool bChanged = TerrainActor->SetPathPainted(
 			CurrentPosition,
-			bShouldPaint
+			bShouldPaint,
+			bShouldPaint ? &PathBrushStyle : nullptr
 		);
 
 		bStrokeChanged |= bChanged;
@@ -1626,6 +1629,16 @@ void FTileMapEdMode::DrawCursorPreview(
 			SDPG_Foreground,
 			3.0f
 		);
+	}
+	if (bCursorPreviewValid && ActiveTool == ETileMapCursorTool::PaintPath && PathBrushStyle.Cut != ETileMapPathCut::None)
+	{
+		const int32 Corner = static_cast<int32>(PathBrushStyle.Cut) - 1;
+		const FVector& Removed = Corners[4 + Corner];
+		const FVector& Before = Corners[4 + (Corner + 3) % 4];
+		const FVector& After = Corners[4 + (Corner + 1) % 4];
+		PDI->DrawLine(Before, After, FLinearColor(0.f, 0.8f, 1.f), SDPG_Foreground, 3.f);
+		PDI->DrawLine(Before, Removed, FLinearColor::Red, SDPG_Foreground, 2.f);
+		PDI->DrawLine(Removed, After, FLinearColor::Red, SDPG_Foreground, 2.f);
 	}
 }
 

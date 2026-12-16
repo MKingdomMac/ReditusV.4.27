@@ -6,6 +6,7 @@
 #include "EditorModeManager.h"
 #include "EditorModes.h"
 #include "EditorStyleSet.h"
+#include "EditorViewportClient.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
@@ -19,6 +20,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "ToolMenus.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -37,6 +39,8 @@ namespace ReditusLandscapeTiles
 {
     static bool Enabled=false;
     static int32 TileQuads=8;
+    static bool JaggedPathEdge=true;
+    static int32 DiagonalCut=0;
     static FDelegateHandle Ticker;
     static FDelegateHandle MenuCallback;
     static FDelegateHandle MapOpened;
@@ -44,7 +48,21 @@ namespace ReditusLandscapeTiles
     static bool RefreshOpenedMap = true;
     static const TCHAR* Section=TEXT("Reditus.LandscapeTiles");
     static const FString TileWeightmapPrefix(TEXT("SquareTileWeightmap_"));
+    static const FName PathShapeLayer(TEXT("PathTileShapes"));
     static TSet<const FLandscapeBrush*> Wrapped;
+
+    static bool IsPathShapeTarget(const FLandscapeToolTarget& Target)
+    {
+        const auto* Layer = Target.LayerInfo.Get();
+        return Layer && Layer->LayerName == PathShapeLayer;
+    }
+
+    static float PathShapeWeight(int32 Cut, bool Jagged)
+    {
+        // M_RediitCamp_Landscape decodes the same byte values from the shape layer.
+        const int32 Shape = Cut * 2 + int32(Jagged);
+        return (16.f + 24.f * Shape + .25f) / 255.f;
+    }
 
     static bool UsesTileWeightmap(const FLandscapeToolTarget& Target)
     {
@@ -152,6 +170,7 @@ namespace ReditusLandscapeTiles
         FLandscapeBrush* Original;
         FVector2D Mouse=FVector2D::ZeroVector,Previous=FVector2D::ZeroVector;
         bool WasSquare=false;
+        float PenPressure=1.f;
         struct FPaintSettings
         {
             TWeakObjectPtr<ULandscapeEditorObject> Settings;
@@ -178,6 +197,12 @@ namespace ReditusLandscapeTiles
             return Enabled && Mode->CurrentTool && FName(Mode->CurrentTool->GetToolName())==TEXT("Paint")
                 && Mode->CurrentToolTarget.TargetType==ELandscapeToolTargetType::Weightmap;
         }
+
+        int32 StampSize() const
+        {
+            // A diagonal cuts a single quad so each painted corner is independently editable.
+            return DiagonalCut != 0 && IsPathShapeTarget(Mode->CurrentToolTarget) ? 1 : TileQuads;
+        }
     public:
         FTileBrush(FEdModeLandscape* InMode,FLandscapeBrush* InOriginal):Mode(InMode),Original(InOriginal) { Wrapped.Add(this); }
         virtual ~FTileBrush() override { RestorePaintSettings();Wrapped.Remove(this);delete Original; }
@@ -191,7 +216,11 @@ namespace ReditusLandscapeTiles
         virtual FText GetDisplayName() override { return Square() ? NSLOCTEXT("ReditusLandscape","SquareTiles","Square Tiles") : Original->GetDisplayName(); }
         virtual ELandscapeBrushType GetBrushType() override { return Original->GetBrushType(); }
         virtual UMaterialInterface* GetBrushMaterial() override { return Square() ? nullptr : Original->GetBrushMaterial(); }
-        virtual TOptional<bool> InputKey(FEditorViewportClient* C,FViewport* V,FKey K,EInputEvent E) override { return Original->InputKey(C,V,K,E); }
+        virtual TOptional<bool> InputKey(FEditorViewportClient* C,FViewport* V,FKey K,EInputEvent E) override
+        {
+            PenPressure = V && V->IsPenActive() ? V->GetTabletPressure() : 1.f;
+            return Original->InputKey(C,V,K,E);
+        }
         virtual void EnterBrush() override { Original->EnterBrush(); }
         virtual void LeaveBrush() override { RestorePaintSettings();Original->LeaveBrush();WasSquare=false; }
         virtual void MouseMove(float X,float Y) override { Mouse=FVector2D(X,Y);Original->MouseMove(X,Y); }
@@ -213,6 +242,7 @@ namespace ReditusLandscapeTiles
         }
         virtual void Tick(FEditorViewportClient* C,float Delta) override
         {
+            PenPressure = C && C->Viewport && C->Viewport->IsPenActive() ? C->Viewport->GetTabletPressure() : 1.f;
             const bool Active=Square();
             if (Active)
             {
@@ -221,17 +251,28 @@ namespace ReditusLandscapeTiles
                 auto* Proxy=Info ? Info->GetLandscapeProxy() : nullptr;
                 if (Proxy)
                 {
-                    const FIntPoint Grid=Cell(Mouse,TileQuads)*TileQuads;
+                    const int32 Size=StampSize();
+                    const FIntPoint Grid=Cell(Mouse,Size)*Size;
                     const FTransform Transform=Proxy->LandscapeActorToWorld();
                     FVector Corners[4];
                     for (int32 I=0;I<4;++I)
                     {
-                        FVector P=Transform.TransformPosition(FVector(Grid.X+(I==1 || I==2 ? TileQuads : 0),Grid.Y+(I>=2 ? TileQuads : 0),0));
+                        FVector P=Transform.TransformPosition(FVector(Grid.X+(I==1 || I==2 ? Size : 0),Grid.Y+(I>=2 ? Size : 0),0));
                         FHitResult Hit;FCollisionQueryParams Query(SCENE_QUERY_STAT(ReditusTilePreview),true);
                         if (Proxy->GetWorld()->LineTraceSingleByChannel(Hit,P+FVector(0,0,100000),P-FVector(0,0,100000),ECC_Visibility,Query)) P.Z=Hit.Location.Z;
                         Corners[I]=P+FVector(0,0,3);
                     }
                     for (int32 I=0;I<4;++I) DrawDebugLine(Proxy->GetWorld(),Corners[I],Corners[(I+1)%4],FColor(255,210,65),false,-1,0,2.f);
+                    if (DiagonalCut != 0 && IsPathShapeTarget(Mode->CurrentToolTarget))
+                    {
+                        // Mark the two edges of the corner being cut and the resulting diagonal.
+                        const int32 RemovedCorner = DiagonalCut - 1;
+                        const int32 Before = (RemovedCorner + 3) % 4;
+                        const int32 After = (RemovedCorner + 1) % 4;
+                        DrawDebugLine(Proxy->GetWorld(), Corners[Before], Corners[After], FColor::Cyan, false, -1, 0, 2.f);
+                        DrawDebugLine(Proxy->GetWorld(), Corners[Before], Corners[RemovedCorner], FColor::Red, false, -1, 0, 1.f);
+                        DrawDebugLine(Proxy->GetWorld(), Corners[RemovedCorner], Corners[After], FColor::Red, false, -1, 0, 1.f);
+                    }
                 }
             }
             else { if (WasSquare) Original->EnterBrush();Original->Tick(C,Delta); }
@@ -247,17 +288,21 @@ namespace ReditusLandscapeTiles
             auto* Info=Mode->CurrentToolTarget.LandscapeInfo.Get();
             int32 X1,Y1,X2,Y2;
             if (!Info || !Info->GetLandscapeExtent(X1,Y1,X2,Y2)) return FLandscapeBrushData();
+            const int32 Size=StampSize();
+            const bool bShapeStamp = SavedPaintSettings.IsSet() && IsPathShapeTarget(Mode->CurrentToolTarget);
             TSet<FIntPoint> Cells;
-            for (const auto& P:Positions) { AddSegment(Cells,Previous,P.Position,TileQuads);Previous=P.Position; }
-            if (!Positions.Num()) Cells.Add(Cell(Mouse,TileQuads));
-            auto Data=Mask(Cells,TileQuads,FIntRect(X1,Y1,X2+1,Y2+1));
+            for (const auto& P:Positions) { AddSegment(Cells,Previous,P.Position,Size);Previous=P.Position; }
+            if (!Positions.Num()) Cells.Add(Cell(Mouse,Size));
+            auto Data=Mask(Cells,Size,FIntRect(X1,Y1,X2+1,Y2+1));
             if (Data && SavedPaintSettings.IsSet() && Positions.Num())
             {
                 // Native Paint reads these settings after ApplyBrush returns.
                 // Use its target value to stamp solid cells and erase with Shift.
-                Mode->UISettings->ToolStrength = 1.f;
+                // Pen pressure must not interpolate between different shape codes.
+                Mode->UISettings->ToolStrength = bShapeStamp && PenPressure > SMALL_NUMBER ? 1.f / PenPressure : 1.f;
                 Mode->UISettings->bUseWeightTargetValue = true;
-                Mode->UISettings->WeightTargetValue = Positions.Last().bModifierPressed ? 0.f : 1.f;
+                Mode->UISettings->WeightTargetValue = Positions.Last().bModifierPressed ? 0.f :
+                    (bShapeStamp ? PathShapeWeight(DiagonalCut, JaggedPathEdge) : 1.f);
             }
             if (Data && Mode->UISettings->bUseSelectedRegion && Info->SelectedRegion.Num())
             {
@@ -266,6 +311,7 @@ namespace ReditusLandscapeTiles
                 {
                     float Amount=Info->SelectedRegion.FindRef(FIntPoint(X,Y));
                     if (Mode->UISettings->bUseNegativeMask) Amount=1.f-Amount;
+                    if (bShapeStamp) Amount = Amount >= .5f ? 1.f : 0.f;
                     *Data.GetDataPtr(FIntPoint(X,Y))*=Amount;
                 }
             }
@@ -295,10 +341,20 @@ namespace ReditusLandscapeTiles
     {
         GConfig->SetBool(Section,TEXT("Enabled"),Enabled,GEditorPerProjectIni);
         GConfig->SetInt(Section,TEXT("TileQuads"),TileQuads,GEditorPerProjectIni);
+        GConfig->SetBool(Section,TEXT("JaggedPathEdge"),JaggedPathEdge,GEditorPerProjectIni);
+        GConfig->SetInt(Section,TEXT("PathDiagonalCut"),DiagonalCut,GEditorPerProjectIni);
         GConfig->Flush(false,GEditorPerProjectIni);
     }
     static TSharedRef<SWidget> Menu()
     {
+        static const TArray<TSharedPtr<FText>> CutOptions
+        {
+            MakeShared<FText>(NSLOCTEXT("ReditusLandscape","CutNone","None")),
+            MakeShared<FText>(NSLOCTEXT("ReditusLandscape","CutMinusXMinusY","-X, -Y corner")),
+            MakeShared<FText>(NSLOCTEXT("ReditusLandscape","CutPlusXMinusY","+X, -Y corner")),
+            MakeShared<FText>(NSLOCTEXT("ReditusLandscape","CutPlusXPlusY","+X, +Y corner")),
+            MakeShared<FText>(NSLOCTEXT("ReditusLandscape","CutMinusXPlusY","-X, +Y corner")),
+        };
         return SNew(SBox).WidthOverride(290).Padding(12)
         [SNew(SVerticalBox)
             +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,10)
@@ -309,7 +365,29 @@ namespace ReditusLandscapeTiles
             +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,10)
             [SNew(SSpinBox<int32>).MinValue(1).MaxValue(256).Value_Lambda([] { return TileQuads; })
                 .OnValueCommitted_Lambda([](int32 V,ETextCommit::Type) { TileQuads=FMath::Clamp(V,1,256);SaveSettings(); })]
-            +SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).AutoWrapText(true).Text(NSLOCTEXT("ReditusLandscape","Help","Landscape > Paint > Circle brush. Select a material layer and paint square cells. Native strength, Shift erase and Ctrl+Z still apply. Other tools retain their normal brushes."))]
+            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)
+            [SNew(STextBlock).AutoWrapText(true).Text(NSLOCTEXT("ReditusLandscape","Help","Use Landscape Paint with a Circle brush. Shift erases the selected layer."))]
+            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,4)
+            [SNew(STextBlock).AutoWrapText(true).Text(NSLOCTEXT("ReditusLandscape","PathShapesHelp","These options apply when painting the PathTileShapes layer."))]
+            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,6)
+            [SNew(SCheckBox).IsEnabled_Lambda([] { return Enabled; })
+                .IsChecked_Lambda([] { return JaggedPathEdge ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+                .OnCheckStateChanged_Lambda([](ECheckBoxState State) { JaggedPathEdge=State==ECheckBoxState::Checked;SaveSettings(); })
+                [SNew(STextBlock).Text(NSLOCTEXT("ReditusLandscape","JaggedPathEdge","Jagged path edges"))]]
+            +SVerticalBox::Slot().AutoHeight()
+            [SNew(STextBlock).Text(NSLOCTEXT("ReditusLandscape","DiagonalCut","Diagonal cut"))]
+            +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,6)
+            [SNew(SComboBox<TSharedPtr<FText>>).IsEnabled_Lambda([] { return Enabled; })
+                .OptionsSource(&CutOptions).InitiallySelectedItem(CutOptions[DiagonalCut])
+                .OnGenerateWidget_Lambda([](TSharedPtr<FText> Text) { return SNew(STextBlock).Text(*Text); })
+                .OnSelectionChanged_Lambda([](TSharedPtr<FText> Text,ESelectInfo::Type)
+                {
+                    const int32 Index = CutOptions.IndexOfByKey(Text);
+                    if (Index != INDEX_NONE) { DiagonalCut=Index;SaveSettings(); }
+                })
+                [SNew(STextBlock).Text_Lambda([] { return *CutOptions[DiagonalCut]; })]]
+            +SVerticalBox::Slot().AutoHeight()
+            [SNew(STextBlock).AutoWrapText(true).Text(NSLOCTEXT("ReditusLandscape","DiagonalCutHelp","Diagonal cuts affect one landscape quad. The red sides mark the corner being removed."))]
         ];
     }
     static void RegisterMenu()
@@ -324,6 +402,8 @@ namespace ReditusLandscapeTiles
     {
         GConfig->GetBool(Section,TEXT("Enabled"),Enabled,GEditorPerProjectIni);
         GConfig->GetInt(Section,TEXT("TileQuads"),TileQuads,GEditorPerProjectIni);TileQuads=FMath::Clamp(TileQuads,1,256);
+        GConfig->GetBool(Section,TEXT("JaggedPathEdge"),JaggedPathEdge,GEditorPerProjectIni);
+        GConfig->GetInt(Section,TEXT("PathDiagonalCut"),DiagonalCut,GEditorPerProjectIni);DiagonalCut=FMath::Clamp(DiagonalCut,0,4);
         Ticker=FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&Install),0.1f);
         MenuCallback=UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateStatic(&RegisterMenu));
         MapOpened = FEditorDelegates::OnMapOpened.AddLambda([](const FString&, bool) { RefreshOpenedMap = true; });
@@ -362,6 +442,9 @@ bool FReditusLandscapeTileTest::RunTest(const FString&)
     TestEqual(TEXT("Intermediate tile is filled"),*Data.GetDataPtr(FIntPoint(20,4)),1.f);
     auto Clipped=Mask(Cells,8,FIntRect(2,2,12,6));
     TestEqual(TEXT("Painting clips at Landscape bounds"),Clipped.GetBounds(),FIntRect(2,2,12,6));
+    TestEqual(TEXT("Square stamp weight"), FMath::FloorToInt(255.f * PathShapeWeight(0, false)), 16);
+    TestEqual(TEXT("Jagged stamp weight"), FMath::FloorToInt(255.f * PathShapeWeight(0, true)), 40);
+    TestEqual(TEXT("Jagged diagonal stamp weight"), FMath::FloorToInt(255.f * PathShapeWeight(4, true)), 232);
     return true;
 }
 #endif

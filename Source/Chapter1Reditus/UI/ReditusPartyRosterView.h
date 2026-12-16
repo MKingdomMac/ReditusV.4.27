@@ -55,6 +55,9 @@ public:
     static FName GetHighlightedCharacter(UUserWidget* Party);
     static FName GetWaitingStoryCharacter(UObject* Controller);
     static bool HasRobotGivenCore(UObject* Controller, FName CharacterID);
+    static bool CanRecruitRobot(UObject* Controller);
+    static FName PendingRobot(UObject* Controller, TArray<FName>& Candidates);
+    static bool PromoteForRobot(UObject* Controller, FName Recruit, FName Selected);
     static FText GetDisplayName(FName CharacterID);
     static FText GetCoreDisplayName(FName CoreItem);
 };

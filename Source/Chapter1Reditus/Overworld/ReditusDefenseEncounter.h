@@ -73,6 +73,10 @@ public:
     UPROPERTY(EditAnywhere,EditFixedSize,BlueprintReadWrite,Category="Defense|Setup") TArray<FReditusDefenseSquad> FixedSquads;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Defense|Setup",meta=(ClampMin="1",ClampMax="4")) int32 MaximumSquadSize=4;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Defense|Setup") bool AutoStart=false;
+    /** Hold the fixed squads' attackers offstage until the scene calls RequestStart. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Defense|Setup") bool StageAttackers=false;
+    /** In turn-based combat the player cannot switch squads or intercept other lanes. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Defense|Routes") bool PauseRoutesDuringBattle=false;
     UPROPERTY(EditInstanceOnly,BlueprintReadWrite,Category="Defense|Routes") AActor* Objective=nullptr;
     UPROPERTY(EditAnywhere,EditFixedSize,BlueprintReadWrite,Category="Defense|Routes") TArray<FReditusDefenseRoute> Routes;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Defense|Routes",meta=(ClampMin="1")) float ObjectiveReachRadius=80.f;
@@ -117,6 +121,9 @@ private:
     TArray<bool> FollowerWasHidden;
     TArray<bool> FollowerHadCollision;
     FTransform OriginalTransform;
+    FTransform LeaderTransform;
+    bool AwaitingPartyReturn=false;
+    void ParkReturn();
     bool OriginalPawnHidden=false,OriginalPawnCollision=true,OriginalCursor=false;
     bool InputPushed=false,RestorePending=false;
     int32 BattleAttacker=INDEX_NONE;
@@ -138,6 +145,7 @@ private:
     void UpdateInput();
     void CloseScreen();
     bool SpawnSquads(FText& Error);
+    APawn* SpawnMember(FName ID,const FTransform& Position);
     void FinishIfClear();
     bool Exploring() const;
     UFUNCTION() void BattleEnded(uint8 Result);

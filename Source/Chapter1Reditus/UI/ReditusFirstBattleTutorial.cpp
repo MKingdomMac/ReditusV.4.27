@@ -1,6 +1,7 @@
 #include "ReditusTutorialPrivate.h"
 
 #include "../ATB/ReditusATBComponent.h"
+#include "../ATB/ReditusStormOpening.h"
 #include "ReditusBattleHUDPresenterComponent.h"
 #include "ReditusBattleHUDWidget.h"
 #include "Engine/LocalPlayer.h"
@@ -126,6 +127,18 @@ void UReditusMovementPromptSubsystem::TickFirstBattleTutorial()
     {
         return;
     }
+    auto* Storm = ReditusStorm::InWorld(World);
+    if (Storm && Storm->Clock.IsValid() && (GuidedTurn==EGuidedTurn::Inactive ||
+        GuidedBattleController.Get()!=Storm->Clock->GetOwner()))
+    {
+        // A confirmed Rage Bait is still queued/executing until its cycle ends.
+        // Do not arm another prompt while it resolves.
+        if (!Storm->Clock->CanIssueCommands(Storm->Speaker())) return;
+        ResetFirstBattleTutorial();
+        GuidedBattleController=Storm->Clock->GetOwner();
+        GuidedPlayer=LocalPlayer->GetPlayerController(World);
+        GuidedTurn=EGuidedTurn::WaitForTurn;
+    }
     auto* Controller = GuidedBattleController.Get();
     auto* OwningController = GuidedPlayer.Get();
     if (GuidedTurn == EGuidedTurn::Inactive)
@@ -166,16 +179,20 @@ void UReditusMovementPromptSubsystem::TickFirstBattleTutorial()
     if (GuidedTurn == EGuidedTurn::WaitForTurn)
     {
         Unit = HUD->GetSelectedUnit();
-        if (!IsValid(Unit) || HUD->IsTargetSelectionActive() ||
-            !HUD->CanExecuteCommand(EReditusHUDCommand::Attack) || !HUD->CanExecuteCommand(EReditusHUDCommand::IncreaseAmp))
+        if (!IsValid(Unit) || HUD->IsTargetSelectionActive() || !ATB->CanIssueCommands(Unit) ||
+            (Storm && Storm->Speaker()!=Unit))
         {
             return;
         }
+        const bool bBait=Storm && Storm->bBait;
+        const bool bBoosted=Storm && ReadInt(*Unit,TEXT("CurrentAmpPointsInPlay"))==2;
+        if (!bBait && (!HUD->CanExecuteCommand(EReditusHUDCommand::Attack) ||
+            (!bBoosted && !HUD->CanExecuteCommand(EReditusHUDCommand::IncreaseAmp)))) return;
         GuidedHUD = HUD;
         GuidedUnit = Unit;
         bGuidedHUDWasSuspended = HUD->bInputSuspended;
         HUD->bInputSuspended = true;
-        GuidedTurn = EGuidedTurn::Amp;
+        GuidedTurn = bBait ? EGuidedTurn::RageBait : bBoosted ? EGuidedTurn::Attack : EGuidedTurn::Amp;
     }
     else if (GuidedTurn == EGuidedTurn::OpeningTargets)
     {
@@ -211,6 +228,16 @@ void UReditusMovementPromptSubsystem::TickFirstBattleTutorial()
         FReditusATBAction Pending;
         const bool bActionPending = IsValid(Unit) && ATB->GetPendingAction(Unit, Pending) &&
             Pending.ActionToken == GuidedActionToken;
+        if (Storm)
+        {
+            if (!bActionPending)
+            {
+                GuidedTarget.Reset();
+                GuidedActionToken=INDEX_NONE;
+                GuidedTurn=EGuidedTurn::WaitForTurn;
+            }
+            return;
+        }
         const bool bTargetIsStaggered = IsValid(Target) && ATB->IsUnitStaggered(Target);
         if (bActionPending && !bGuidedAttackStarted)
         {
@@ -271,6 +298,7 @@ void UReditusMovementPromptSubsystem::TickFirstBattleTutorial()
     }
     if (!ShowGuidedPrompt() && !UGameplayStatics::IsGamePaused(World))
     {
+        if (Storm) ReditusStorm::End(ATB);
         ResetFirstBattleTutorial();
     }
 }
@@ -286,13 +314,15 @@ bool UReditusMovementPromptSubsystem::ShowGuidedPrompt()
     }
     const bool bGamepad = bHasObservedDevice ? bLastInputWasGamepad : HUD->GetInputDevice() == EReditusHUDInputDevice::Xbox;
     const bool bTarget = GuidedTurn == EGuidedTurn::Target;
+    const bool bBait = GuidedTurn == EGuidedTurn::RageBait;
+    const bool bStorm = ReditusStorm::InWorld(OwningController->GetWorld())!=nullptr;
     const bool bOverdrive = GuidedTurn == EGuidedTurn::Overdrive;
     FKey Binding = AttackKey(*HUD, bGamepad);
     if (GuidedTurn == EGuidedTurn::Amp)
     {
         Binding = AmpKey(*HUD, *OwningController, bGamepad);
     }
-    else if (bTarget)
+    else if (bTarget || bBait)
     {
         Binding = ReditusMovementPrompt::ConfirmKey(*HUD, bGamepad);
     }
@@ -315,7 +345,15 @@ bool UReditusMovementPromptSubsystem::ShowGuidedPrompt()
     {
         auto* Texture = HUD->GlyphTextures.FindRef(Binding.GetFName());
         const FText KeyLabel = ReditusMovementPrompt::BindingCaption(Binding);
-        if (bOverdrive)
+        if (bBait)
+        {
+            GuidedPrompt->SetDialogue(
+                NSLOCTEXT("ReditusStorm","AggroTitle","Aggro"),
+                NSLOCTEXT("ReditusStorm","AggroBody","Airloft hit the boar's weakness. That raised his aggro, so the boar is after him.\n\nUse Rage Bait on Caesar to draw its attacks away from Airloft."),
+                false, NSLOCTEXT("ReditusStorm","Bait","Use Rage Bait  /  10 MP"));
+            GuidedPrompt->SetContinueGlyph(Texture,KeyLabel);
+        }
+        else if (bOverdrive)
         {
             GuidedPrompt->SetDialogue(
                 NSLOCTEXT("ReditusBattleTutorial", "OverdriveTitle", "Overdrive ready"),
@@ -335,6 +373,14 @@ bool UReditusMovementPromptSubsystem::ShowGuidedPrompt()
             {
                 Caption = NSLOCTEXT("ReditusBattleTutorial", "ChooseTarget", "Select a target");
             }
+            if (bStorm && GuidedTurn==EGuidedTurn::Amp && GuidedUnit.IsValid())
+                Caption=ReadInt(*GuidedUnit,TEXT("CurrentAmpPointsInPlay"))==0 ?
+                    NSLOCTEXT("ReditusStorm","Amp1","Airloft   /   AMP  1 of 2") :
+                    NSLOCTEXT("ReditusStorm","Amp2","Airloft   /   AMP  2 of 2");
+            else if (bStorm && GuidedTurn==EGuidedTurn::Attack)
+                Caption=NSLOCTEXT("ReditusStorm","FireAttack","Attack   /   Fire weakness");
+            else if (bStorm && bTarget)
+                Caption=NSLOCTEXT("ReditusStorm","Boar","Target the Death Boar");
             GuidedPrompt->SetGuidedPrompt(Caption, Texture, KeyLabel, bTarget);
         }
         DisplayedGuidedTurn = GuidedTurn;
@@ -453,6 +499,10 @@ bool UReditusMovementPromptSubsystem::HandleGuidedKey(const FKey& Key, bool bPre
     {
         ExecuteGuidedInput(NAME_None, Key);
     }
+    else if (GuidedTurn == EGuidedTurn::RageBait && bConfirm)
+    {
+        ExecuteGuidedInput(NAME_None, Key);
+    }
     else if (GuidedTurn == EGuidedTurn::Attack && (Key == AttackKey(*HUD, bGamepad) || bConfirm))
     {
         ExecuteGuidedInput(NAME_None, Key);
@@ -514,8 +564,18 @@ void UReditusMovementPromptSubsystem::ExecuteGuidedInput(FName Movement, FKey Ke
         HUD->RequestCommand(EReditusHUDCommand::IncreaseAmp);
         if (IsValid(Unit) && ReadInt(*Unit, TEXT("CurrentAmpPointsInPlay")) > Before)
         {
-            GuidedTurn = EGuidedTurn::Attack;
+            if (ReditusStorm::Find(ATB) && ReadInt(*Unit,TEXT("CurrentAmpPointsInPlay"))<2)
+                DisplayedGuidedTurn=EGuidedTurn::Inactive;
+            else GuidedTurn = EGuidedTurn::Attack;
         }
+    }
+    else if (GuidedTurn==EGuidedTurn::RageBait)
+    {
+        auto* OwningController=GuidedPlayer.Get();
+        if (!Presenter->SubmitTutorialRageBait(Unit)) ReditusStorm::End(ATB);
+        ResetFirstBattleTutorial();
+        if (IsValid(HUD) && IsValid(OwningController)) HUD->SetUserFocus(OwningController);
+        return;
     }
     else if (GuidedTurn == EGuidedTurn::Attack)
     {

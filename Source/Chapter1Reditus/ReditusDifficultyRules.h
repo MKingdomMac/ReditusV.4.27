@@ -11,6 +11,7 @@ class CHAPTER1REDITUS_API UReditusDifficultyRules : public UBlueprintFunctionLib
 	GENERATED_BODY()
 
 public:
+	static void FinalizeEnemyDefense(AActor* Unit);
 
 	UFUNCTION(BlueprintPure, Category = "Reditus|Combat|Difficulty")
 	static FReditusUnitStats ApplyEnemyDifficultyToStats(

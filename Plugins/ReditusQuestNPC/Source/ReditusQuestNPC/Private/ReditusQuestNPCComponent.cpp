@@ -131,6 +131,11 @@ FDataTableRowHandle UReditusQuestNPCComponent::GetNPCQuestRow() const
 UDialogue* UReditusQuestNPCComponent::ChooseDialogue(APlayerController* Player, const FReditusQuestNPCDefinition& Definition, FDataTableRowHandle& SelectedQuest) const
 {
     SelectedQuest = Definition.QuestRow;
+    if (UntilReloadDialogue && DepartureStarted())
+    {
+        SelectedQuest = Definition.DepartureQuest;
+        return UntilReloadDialogue;
+    }
     auto* System = UReditusQuestSubsystem::GetQuestSystem(Player);
     using namespace ReditusQuestNPCPolicy;
     for (const auto& Rule : Definition.ExtraRules)
@@ -300,7 +305,7 @@ void UReditusQuestNPCComponent::RefreshQuestNPC()
     const auto* Definition = ResolveDefinition();
     auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
     FReditusQuestMarkerState Marker;
-    if (Definition && System)
+    if (Definition && System && !(UntilReloadDialogue && DepartureStarted()))
     {
         System->GetQuestNPCMarkerState(Definition->QuestRow, Marker);
         if (!Marker.Visible && Definition->ExtraRules.Num() > 0)
@@ -321,8 +326,11 @@ void UReditusQuestNPCComponent::RefreshQuestNPC()
 
 void UReditusQuestNPCComponent::HandleQuestMarkerChanged(FDataTableRowHandle Quest)
 {
-    if (const auto* Definition = ResolveDefinition())
-        if (Definition->DepartureQuest == Quest) CheckDepartureQuest();
+    // A deferred placement reads the saved departure quest on the next map load.
+    // Do not set the global removal flag while the player is still visiting.
+    if (!UntilReloadDialogue)
+        if (const auto* Definition = ResolveDefinition())
+            if (Definition->DepartureQuest == Quest) CheckDepartureQuest();
     // Other quests may unlock this quest's prerequisites.
     RefreshQuestNPC();
 }
@@ -359,14 +367,20 @@ void UReditusQuestNPCComponent::EndPlay(const EEndPlayReason::Type Reason)
 }
 
 
-void UReditusQuestNPCComponent::CheckDepartureQuest()
+bool UReditusQuestNPCComponent::DepartureStarted() const
 {
     const auto* Definition = ResolveDefinition();
-    if (!Definition || !Definition->DepartureQuest.DataTable || bEndingPlay) return;
+    if (!Definition || !Definition->DepartureQuest.DataTable || bEndingPlay) return false;
     auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
     FReditusQuestSnapshot Departure;
-    if (System && !System->WasNPCRemoved(PersistentNPCID)
-        && System->ReadQuest(Definition->DepartureQuest, Departure) && Departure.State >= EReditusQuestState::Active)
+    return System && System->ReadQuest(Definition->DepartureQuest, Departure)
+        && Departure.State >= EReditusQuestState::Active;
+}
+
+void UReditusQuestNPCComponent::CheckDepartureQuest()
+{
+    auto* System = UReditusQuestSubsystem::GetQuestSystem(this);
+    if (System && !System->WasNPCRemoved(PersistentNPCID) && DepartureStarted())
     {
         RemoveNPCPermanently();
     }

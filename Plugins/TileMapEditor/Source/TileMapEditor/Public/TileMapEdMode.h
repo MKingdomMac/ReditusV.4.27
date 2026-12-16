@@ -4,8 +4,8 @@
 
 #include "CoreMinimal.h"
 #include "EdMode.h"
+#include "TileMapTerrainActor.h"
 
-class ATileMapTerrainActor;
 class FEditorViewportClient;
 class FPrimitiveDrawInterface;
 class FSceneView;
@@ -178,6 +178,9 @@ public:
 	);
 
 	ETileMapCursorTool GetActiveTool() const;
+	const FTileMapPathStyle& GetPathBrushStyle() const { return PathBrushStyle; }
+	void SetPathBrushJagged(bool bJagged) { PathBrushStyle.bJaggedEdges = bJagged; }
+	void SetPathBrushCut(ETileMapPathCut Cut) { PathBrushStyle.Cut = Cut; }
 
 	void SetActiveTileType(
 		int32 NewTileType
@@ -187,6 +190,7 @@ public:
 
 private:
 	ETileMapCursorTool ActiveTool;
+	FTileMapPathStyle PathBrushStyle;
 	int32 ActiveTileType;
 
 	bool bHasCursorPreview;

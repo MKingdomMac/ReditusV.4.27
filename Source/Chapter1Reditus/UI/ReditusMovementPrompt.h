@@ -10,6 +10,8 @@
 class AActor;
 class APlayerController;
 class FReditusMovementPromptInputObserver;
+struct FReditusFieldLesson;
+struct FReditusCaveProgress;
 class IInputProcessor;
 class UActorComponent;
 class UBorder;
@@ -43,6 +45,7 @@ public:
     void SetGlyph(UTexture2D* Texture, bool bGamepad);
     void SetBlockPrompt(UTexture2D* Texture, const FText& KeyLabel);
     void SetGuidedPrompt(const FText& Caption, UTexture2D* Texture, const FText& KeyLabel, bool bSelectTarget);
+    void SetFieldPrompt(const FText& Caption, const FText& KeyText);
     void SetDialogue(const FText& Title, const FText& Message, bool bShowShield,
         const FText& ActionCaption = FText(), int32 StaminaExampleMax = 0);
     void SetContinueGlyph(UTexture2D* Texture, const FText& KeyLabel);
@@ -54,7 +57,7 @@ protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
 
 private:
-    enum class ECard : uint8 { Movement, Block, Guided, Dialogue };
+    enum class ECard : uint8 { Movement, Block, Guided, Dialogue, Field };
 
     void RefreshCard();
     void RefreshStaminaExample();
@@ -160,6 +163,7 @@ public:
     virtual void Deinitialize() override;
 
     void ShowPrompt(APlayerController& OwningController);
+    void QueueCloakLesson(APlayerController& Player);
     void ArmBlockTutorial(AActor& BattleController, APlayerController& OwningController);
     void ShowBlockTutorialPrompt(AActor& Attacker, APlayerController& OwningController);
     bool HoldBlockTutorialBite(AActor& Attacker, AActor& Defender, UActorComponent& AttackAnimation,
@@ -181,6 +185,29 @@ public:
 
 private:
     friend class FReditusMovementPromptInputObserver;
+
+    void TickField(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+    void WatchCampDeparture(UWorld* World);
+    UFUNCTION() void OnDepartureStandInRemoved(AActor* StandIn);
+    bool bCheckCampDeparture=false;
+    void EndFieldLesson();
+    void SwitchLeader();
+    bool HandleFieldKey(const FKeyEvent& Event);
+    void CheckRobotJoin(APlayerController* PC);
+    void CyclePromotion(int32 Step);
+    void ConfirmPromotion();
+    void ClosePromotion();
+    TWeakObjectPtr<UReditusMovementPromptWidget> PromotionPrompt;
+    TArray<FName> PromotionChoices;
+    FName PendingRecruit;
+    int32 PromotionIndex = 0;
+    bool bPausedForPromotion = false;
+    TWeakObjectPtr<UInputComponent> BoundFieldInput;
+    TSharedPtr<FReditusFieldLesson> FieldLesson;
+    TSharedPtr<FReditusCaveProgress> CaveProgress;
+    TWeakObjectPtr<APawn> MarkedLeader;
+    TArray<FName> LeaderCycle;
+    bool bPendingLeaderSwitch = false;
 
     void RegisterInputObserver();
     void RecordDevice(bool bGamepad);
@@ -222,7 +249,7 @@ private:
     void TickCaeserTutorials();
     UFUNCTION() void CompleteWeaponMasteryTutorial();
 
-    enum class EGuidedTurn : uint8 { Inactive, WaitForTurn, Amp, Attack, OpeningTargets, Target, ConfirmingTarget, Resolving, Overdrive };
+    enum class EGuidedTurn : uint8 { Inactive, WaitForTurn, Amp, Attack, OpeningTargets, Target, ConfirmingTarget, Resolving, Overdrive, RageBait };
 
     struct FTutorialCompletion
     {

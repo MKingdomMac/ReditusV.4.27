@@ -14,6 +14,33 @@ class UStaticMesh;
 struct FHitResult;
 struct FPropertyChangedEvent;
 
+UENUM()
+enum class ETileMapPathCut : uint8
+{
+	None,
+	NegativeXNegativeY,
+	PositiveXNegativeY,
+	PositiveXPositiveY,
+	NegativeXPositiveY
+};
+
+USTRUCT()
+struct TILEMAPRUNTIME_API FTileMapPathStyle
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	bool bJaggedEdges = true;
+
+	UPROPERTY()
+	ETileMapPathCut Cut = ETileMapPathCut::None;
+
+	bool operator==(const FTileMapPathStyle& Other) const
+	{
+		return bJaggedEdges == Other.bJaggedEdges && Cut == Other.Cut;
+	}
+};
+
 /**
  * Optional role used by an elevation-aware modular tile set.
  * Entries sharing AutoTileSet are treated as visual variants of one style.
@@ -454,6 +481,10 @@ public:
 	)
 	float ContinuousPathBlendWidth;
 
+	/** Default for painted tiles that have no individual edge style. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tile Map|Path Painting")
+	bool bDefaultJaggedPathEdges = true;
+
 	/**
 	 * Opt-in foliage-style surface scatter used during baking. It creates a
 	 * separate actor with HISM components and never inserts detail triangles
@@ -660,17 +691,20 @@ public:
 	bool HasPaintedPath(
 		const FIntVector& GridPosition
 	) const;
+	FTileMapPathStyle GetPaintedPathStyle(const FIntVector& GridPosition) const;
 
 	/** Paints or erases the independent path layer on one occupied block. */
 	bool SetPathPainted(
 		const FIntVector& GridPosition,
-		bool bPainted
+		bool bPainted,
+		const FTileMapPathStyle* Style = nullptr
 	);
 
 	/** Efficient batch used by copied-terrain merging. */
 	bool SetPathsPainted(
 		const TArray<FIntVector>& GridPositions,
-		bool bPainted
+		bool bPainted,
+		const TMap<FIntVector, FTileMapPathStyle>& Styles = {}
 	);
 
 	/** True when this occupied cell has an explicit modular/HISM override. */
@@ -799,6 +833,9 @@ protected:
 #endif
 
 private:
+	UPROPERTY()
+	TMap<FIntVector, FTileMapPathStyle> PaintedPathStyles;
+
 	/** Persistent metadata aligned with OccupiedBlocks. */
 	UPROPERTY()
 	TArray<int32> BlockTileTypes;

@@ -25,6 +25,9 @@ TSharedRef<SWidget> UReditusDefenseWidget::RebuildWidget()
     TSharedRef<SWidget> Panel=SNew(SBox).WidthOverride(Setup ? 1080.f : 390.f).MaxDesiredHeight(Setup ? 780.f : 250.f)
         [SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"))).Padding(18).BorderBackgroundColor(FLinearColor(0.025f,0.035f,0.055f,0.97f))[SAssignNew(Content,SVerticalBox)]];
     Refresh();
+    if (Encounter && Encounter->State==EReditusDefenseState::Unstarted)
+        return SNew(SOverlay).Visibility(EVisibility::HitTestInvisible)
+            +SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0,0,0,55)[Panel];
     if (Setup) return SNew(SOverlay)
         +SOverlay::Slot()[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"))).BorderBackgroundColor(FLinearColor(0,0,0,0.65f))]
         +SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)[Panel];
@@ -49,6 +52,12 @@ void UReditusDefenseWidget::Refresh()
     Content->ClearChildren();
     const TWeakObjectPtr<AReditusDefenseEncounter> Weak(Encounter);
     const bool Setup=Encounter->State==EReditusDefenseState::Setup;
+    if (Encounter->State==EReditusDefenseState::Unstarted)
+    {
+        Content->AddSlot().AutoHeight()[Text(NSLOCTEXT("ReditusDefense","Station","[E / A]    Defend Caeser"),22,FLinearColor(1.f,.78f,.35f))];
+        Content->AddSlot().AutoHeight().Padding(0,6,0,0)[Text(NSLOCTEXT("ReditusDefense","StationHelp","Intercept all three patrols before they reach the supplies."))];
+        return;
+    }
     Content->AddSlot().AutoHeight().Padding(0,0,0,10)[Text(Setup ? NSLOCTEXT("ReditusDefense","Title","Deploy three squads") : NSLOCTEXT("ReditusDefense","HUDTitle","Three-route defense"),22,FLinearColor(1.f,0.78f,0.35f))];
     if (!Setup)
     {
@@ -63,6 +72,14 @@ void UReditusDefenseWidget::Refresh()
                 {
                     if (!Weak.IsValid()) return FText::GetEmpty();
                     const FString Selected=Weak->SelectedSquad==I ? TEXT("> ") : TEXT("");
+                    if (Weak->StageAttackers && Weak->Objective && Weak->Objective->ActorHasTag(TEXT("DefenseCasualty")))
+                    {
+                        const TCHAR* Direction=I==0 ? TEXT("West") : I==1 ? TEXT("North") : TEXT("East");
+                        const auto Team=Weak->GetSquadUnits(I);
+                        const FString Leader=Team.Num() ? Team[0].ToString() : FString();
+                        const TCHAR* Progress=Weak->GetRemainingAttackers(I)>0 ? TEXT("Incoming") : TEXT("Clear");
+                        return FText::FromString(FString::Printf(TEXT("%s%d   %s   /   %s   •   %s"),*Selected,I+1,Direction,*Leader,Progress));
+                    }
                     return FText::FromString(FString::Printf(TEXT("%s%d: Squad %d  |  Route %d: %d remaining"),*Selected,I+1,I+1,I+1,Weak->GetRemainingAttackers(I)));
                 })]];
         }

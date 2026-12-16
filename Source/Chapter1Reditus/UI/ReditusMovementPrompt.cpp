@@ -149,7 +149,8 @@ public:
         return Owner->HandleDialogueKey(Event.GetKey(), true, Event.IsRepeat()) ||
             Owner->HandleHeldBlockKey(Event.GetKey(), Event.IsRepeat()) ||
             Owner->HandleCaeserBonusKey(Event.GetKey(), true, Event.IsRepeat()) ||
-            Owner->HandleGuidedKey(Event.GetKey(), true, Event.IsRepeat());
+            Owner->HandleGuidedKey(Event.GetKey(), true, Event.IsRepeat()) ||
+            Owner->HandleFieldKey(Event);
     }
 
     bool HandleKeyUpEvent(FSlateApplication& SlateApp, const FKeyEvent& Event) override
@@ -206,6 +207,12 @@ public:
         const auto RouteEdge = [&](FKey Digital, float Before, float After)
         {
             const int32 Edge = ReditusHUDInputPolicy::TriggerEdge(Before, After);
+            if (Owner->PromotionPrompt.IsValid())
+            {
+                if (Edge > 0 && Digital == EKeys::Gamepad_LeftStick_Left) Owner->CyclePromotion(-1);
+                if (Edge > 0 && Digital == EKeys::Gamepad_LeftStick_Right) Owner->CyclePromotion(1);
+                return;
+            }
             if (Edge < 0 || (Edge > 0 && bLockingCommands))
             {
                 Owner->HandleGuidedKey(Digital, Edge > 0, false);
@@ -223,7 +230,7 @@ public:
             RouteEdge(bHorizontal ? EKeys::Gamepad_LeftStick_Left : EKeys::Gamepad_LeftStick_Down,
                 FMath::Max(0.f, -Previous), FMath::Max(0.f, -Value));
         }
-        return bLockingCommands || IsValid(Owner->CaeserBonusPrompt);
+        return bLockingCommands || IsValid(Owner->CaeserBonusPrompt) || Owner->PromotionPrompt.IsValid();
     }
 
 private:
@@ -287,10 +294,14 @@ void UReditusMovementPromptSubsystem::Initialize(FSubsystemCollectionBase& Colle
 {
     Super::Initialize(Collection);
     RegisterInputObserver();
+    FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UReditusMovementPromptSubsystem::TickField);
 }
 
 void UReditusMovementPromptSubsystem::Deinitialize()
 {
+    FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
+    ClosePromotion();
+    EndFieldLesson();
     ReleaseCaeserBonusPrompt();
     ResetCaeserBonusAttack(false);
     CloseTutorialDialogue(false);

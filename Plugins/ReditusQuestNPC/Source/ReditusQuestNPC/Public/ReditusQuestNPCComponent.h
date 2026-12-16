@@ -33,6 +33,10 @@ public:
     UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Quest NPC|Persistence", meta=(DisplayName="Persistent NPC ID"))
     FName PersistentNPCID;
 
+    /** With a Departure Quest, keep this placement until the map reloads and use this dialogue for repeat visits. Leave empty for immediate departure after talking. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Quest NPC|Persistence")
+    UDialogue* UntilReloadDialogue = nullptr;
+
     UFUNCTION(BlueprintCallable, Category="Reditus|Quest NPC|Persistence", meta=(BlueprintInternalUseOnly="true", DeprecatedFunction, DeprecationMessage="Use Get Quest System -> Remove NPC Permanently with this component's Persistent NPC ID."))
     bool RemoveNPCPermanently(EReditusNPCRemovalReason Reason = EReditusNPCRemovalReason::Removed);
     UFUNCTION(BlueprintCallable, Category="Reditus|Quest NPC|Recruitment")
@@ -127,6 +131,7 @@ private:
     UFUNCTION() void DestroyRememberedNPC();
     UFUNCTION() void SubmitPendingNPCBattle();
     void CheckDepartureQuest();
+    bool DepartureStarted() const;
     bool ApplyPersistentRemoval();
     bool ValidatePersistentID();
 

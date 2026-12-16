@@ -26,6 +26,7 @@
 #include "Materials/MaterialInterface.h"
 
 #include "Misc/MessageDialog.h"
+#include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "ProceduralMeshComponent.h"
@@ -36,6 +37,7 @@
 
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
@@ -307,6 +309,7 @@ namespace TileMapEdModeToolkitLocal
 		TArray<int32>& OutTileTypes,
 		TArray<uint8>& OutRotations,
 		TArray<FIntVector>& OutPaintedPathPositions,
+		TMap<FIntVector, FTileMapPathStyle>& OutPaintedPathStyles,
 		TArray<FIntVector>& OutModularTerrainPositions,
 		int32& OutTargetOverlapCount,
 		int32& OutSourceOverlapCount,
@@ -318,6 +321,7 @@ namespace TileMapEdModeToolkitLocal
 		OutTileTypes.Reset();
 		OutRotations.Reset();
 		OutPaintedPathPositions.Reset();
+		OutPaintedPathStyles.Reset();
 		OutModularTerrainPositions.Reset();
 		OutTargetOverlapCount = 0;
 		OutSourceOverlapCount = 0;
@@ -393,6 +397,13 @@ namespace TileMapEdModeToolkitLocal
 				if (Source->HasPaintedPath(SourcePosition))
 				{
 					OutPaintedPathPositions.Add(TargetPosition);
+					FTileMapPathStyle Style = Source->GetPaintedPathStyle(SourcePosition);
+					if (Style.Cut != ETileMapPathCut::None)
+					{
+						const int32 Corner = static_cast<int32>(Style.Cut) - 1;
+						Style.Cut = static_cast<ETileMapPathCut>(1 + (Corner + RelativeQuarterTurns) % 4);
+					}
+					OutPaintedPathStyles.Add(TargetPosition, Style);
 				}
 
 				if (
@@ -892,6 +903,10 @@ namespace TileMapEdModeToolkitLocal
 		{
 			return false;
 		}
+		for (int32 Channel = 1; Channel <= 3; ++Channel)
+		{
+			OutRawMesh.WedgeTexCoords[Channel].SetNumZeroed(OutRawMesh.WedgeIndices.Num());
+		}
 
 		bool bAppendedGeometry = false;
 		const FTransform LocalTransform =
@@ -975,6 +990,9 @@ namespace TileMapEdModeToolkitLocal
 				OutRawMesh.WedgeTangentY.Add(TangentY);
 				OutRawMesh.WedgeTangentZ.Add(TangentZ);
 				OutRawMesh.WedgeTexCoords[0].Add(Vertex.UV0);
+				OutRawMesh.WedgeTexCoords[1].Add(FVector2D::ZeroVector);
+				OutRawMesh.WedgeTexCoords[2].Add(Vertex.UV2);
+				OutRawMesh.WedgeTexCoords[3].Add(Vertex.UV3);
 				OutRawMesh.WedgeColors.Add(Vertex.Color);
 			}
 
@@ -1103,6 +1121,8 @@ namespace TileMapEdModeToolkitLocal
 		FVector TangentY;
 		FVector TangentZ;
 		FVector2D UV;
+		FVector2D PathLocalUV = FVector2D::ZeroVector;
+		FVector2D PathStyleUV = FVector2D::ZeroVector;
 		FColor Color;
 	};
 
@@ -1246,6 +1266,11 @@ namespace TileMapEdModeToolkitLocal
 		OutVertex.TangentY = RawMesh.WedgeTangentY[WedgeIndex];
 		OutVertex.TangentZ = RawMesh.WedgeTangentZ[WedgeIndex];
 		OutVertex.UV = RawMesh.WedgeTexCoords[0][WedgeIndex];
+		if (RawMesh.WedgeTexCoords[3].IsValidIndex(WedgeIndex) && RawMesh.WedgeTexCoords[2].IsValidIndex(WedgeIndex))
+		{
+			OutVertex.PathLocalUV = RawMesh.WedgeTexCoords[2][WedgeIndex];
+			OutVertex.PathStyleUV = RawMesh.WedgeTexCoords[3][WedgeIndex];
+		}
 		OutVertex.Color = RawMesh.WedgeColors[WedgeIndex];
 		return true;
 	}
@@ -1563,6 +1588,9 @@ namespace TileMapEdModeToolkitLocal
 			OutRawMesh.WedgeTangentY.Add(Vertex.TangentY);
 			OutRawMesh.WedgeTangentZ.Add(Vertex.TangentZ);
 			OutRawMesh.WedgeTexCoords[0].Add(Vertex.UV);
+			OutRawMesh.WedgeTexCoords[1].Add(FVector2D::ZeroVector);
+			OutRawMesh.WedgeTexCoords[2].Add(Vertex.PathLocalUV);
+			OutRawMesh.WedgeTexCoords[3].Add(Vertex.PathStyleUV);
 			OutRawMesh.WedgeColors.Add(Vertex.Color);
 		}
 
@@ -1718,6 +1746,9 @@ namespace TileMapEdModeToolkitLocal
 
 			Triangle.bCanSimplify =
 				bAffineDataValid &&
+				WedgeVertices[0].PathStyleUV.X == 0.f &&
+				WedgeVertices[1].PathStyleUV.X == 0.f &&
+				WedgeVertices[2].PathStyleUV.X == 0.f &&
 				NearlySameBakeDirection(
 					WedgeVertices[0].TangentX,
 					WedgeVertices[1].TangentX
@@ -2699,6 +2730,13 @@ namespace TileMapEdModeToolkitLocal
 				AppendedStandaloneBlockCount,
 				AppendedExplicitOverrideCount
 			);
+			for (int32 Channel = 1; Channel <= 3; ++Channel)
+			{
+				if (OutRawMesh.WedgeTexCoords[Channel].Num())
+				{
+					OutRawMesh.WedgeTexCoords[Channel].SetNumZeroed(OutRawMesh.WedgeIndices.Num());
+				}
+			}
 
 			return
 				bAppendedGeometry &&
@@ -4638,6 +4676,16 @@ void FTileMapEdModeToolkit::Init(
 				];
 		};
 
+	static const TArray<TSharedPtr<FText>> PathCutOptions = {
+		MakeShared<FText>(LOCTEXT("NoPathCut", "None")),
+		MakeShared<FText>(LOCTEXT("PathCutNegativeXNegativeY", "-X, -Y corner")),
+		MakeShared<FText>(LOCTEXT("PathCutPositiveXNegativeY", "+X, -Y corner")),
+		MakeShared<FText>(LOCTEXT("PathCutPositiveXPositiveY", "+X, +Y corner")),
+		MakeShared<FText>(LOCTEXT("PathCutNegativeXPositiveY", "-X, +Y corner"))
+	};
+
+	const auto GetTileMapMode = [this]() { return static_cast<FTileMapEdMode*>(GetEditorMode()); };
+
 	const auto MakeSlantModeCheckBox =
 		[this](
 			ETileMapSlantMode SlantMode,
@@ -5176,6 +5224,7 @@ void FTileMapEdModeToolkit::Init(
 					TArray<int32> TileTypes;
 					TArray<uint8> Rotations;
 					TArray<FIntVector> PaintedPathPositions;
+					TMap<FIntVector, FTileMapPathStyle> PaintedPathStyles;
 					TArray<FIntVector> ModularTerrainPositions;
 					int32 TargetOverlapCount = 0;
 					int32 SourceOverlapCount = 0;
@@ -5190,6 +5239,7 @@ void FTileMapEdModeToolkit::Init(
 							TileTypes,
 							Rotations,
 							PaintedPathPositions,
+							PaintedPathStyles,
 							ModularTerrainPositions,
 							TargetOverlapCount,
 							SourceOverlapCount,
@@ -5233,7 +5283,8 @@ void FTileMapEdModeToolkit::Init(
 
 					Target->SetPathsPainted(
 						PaintedPathPositions,
-						true
+						true,
+						PaintedPathStyles
 					);
 
 					Target->SetBlocksContinuousTerrain(
@@ -5358,6 +5409,61 @@ void FTileMapEdModeToolkit::Init(
 				)
 			)
 		]
+
+	+ SVerticalBox::Slot()
+	.AutoHeight()
+	.Padding(24.f, 0.f, 10.f, 5.f)
+	[
+		SNew(SVerticalBox)
+		.Visibility_Lambda([GetTileMapMode]()
+		{
+			const FTileMapEdMode* Mode = GetTileMapMode();
+			return Mode && Mode->GetActiveTool() == ETileMapCursorTool::PaintPath
+				? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([GetTileMapMode]()
+			{
+				const FTileMapEdMode* Mode = GetTileMapMode();
+				return Mode && Mode->GetPathBrushStyle().bJaggedEdges ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([GetTileMapMode](ECheckBoxState State)
+			{
+				if (FTileMapEdMode* Mode = GetTileMapMode())
+				{
+					Mode->SetPathBrushJagged(State == ECheckBoxState::Checked);
+				}
+			})
+			[SNew(STextBlock).Text(LOCTEXT("JaggedPathBrush", "Jagged path edges"))]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 3.f)
+		[SNew(STextBlock).Text(LOCTEXT("PathBrushCutLabel", "Diagonal cut"))]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SComboBox<TSharedPtr<FText>>)
+			.OptionsSource(&PathCutOptions)
+			.InitiallySelectedItem(PathCutOptions[GetTileMapMode() ? static_cast<int32>(GetTileMapMode()->GetPathBrushStyle().Cut) : 0])
+			.OnGenerateWidget_Lambda([](TSharedPtr<FText> Text) { return SNew(STextBlock).Text(*Text); })
+			.OnSelectionChanged_Lambda([GetTileMapMode](TSharedPtr<FText> Option, ESelectInfo::Type)
+			{
+				const int32 Index = PathCutOptions.IndexOfByKey(Option);
+				if (FTileMapEdMode* Mode = GetTileMapMode())
+				{
+					if (Index != INDEX_NONE)
+					{
+						Mode->SetPathBrushCut(static_cast<ETileMapPathCut>(Index));
+					}
+				}
+			})
+			[SNew(STextBlock).Text_Lambda([GetTileMapMode]()
+			{
+				const FTileMapEdMode* Mode = GetTileMapMode();
+				return *PathCutOptions[Mode ? static_cast<int32>(Mode->GetPathBrushStyle().Cut) : 0];
+			})]
+		]
+	]
 
 	// ERASE PATH MASK
 	+ SVerticalBox::Slot()
@@ -5834,7 +5940,7 @@ void FTileMapEdModeToolkit::Init(
 				.Text(
 					LOCTEXT(
 						"CursorToolHelp",
-						"With Use Continuous Terrain Prototype enabled, Paint Modular Blocks excludes individual occupied cells from the continuous mesh and renders their authored palette mesh through HISM. Restore Continuous Blocks removes that override. Paths remain available through the lightweight modular overlay. Stairs use one fixed 33.69-degree standard: two occupied cells, twelve physical steps, and 25-unit low/high landings. The path is OneMinus(VertexColor.G); connect that mask to the alpha of the ground/path texture blend in the terrain material. Terrain Detail Pass is configured in the selected terrain actor's Details panel, is disabled by default, and scatters separate bake-time HISM meshes across supported top surfaces like landscape foliage. Mesh bounds automatically keep every detail inside the terrain edge and align its base to the surface. Replace Block Type changes palette metadata, while Delete removes occupied cells. Every mouse stroke is one Undo/Redo history step."
+						"With Use Continuous Terrain Prototype enabled, Paint Modular Blocks excludes individual occupied cells from the continuous mesh and renders their authored palette mesh through HISM. Restore Continuous Blocks removes that override. Stairs use one fixed 33.69-degree standard: two occupied cells, twelve physical steps, and 25-unit low/high landings. Repaint a path tile to change its edges or cut a corner. Terrain Detail Pass is configured in the selected terrain actor's Details panel, is disabled by default, and scatters separate bake-time HISM meshes across supported top surfaces like landscape foliage. Mesh bounds automatically keep every detail inside the terrain edge and align its base to the surface. Replace Block Type changes palette metadata, while Delete removes occupied cells. Every mouse stroke is one Undo/Redo history step."
 					)
 				)
 		]
@@ -5868,5 +5974,48 @@ FTileMapEdModeToolkit::GetInlineContent() const
 {
 	return InlineWidget;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTileMapPaintedPathTest, "Reditus.TileMap.PaintedPathStyles", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTileMapPaintedPathTest::RunTest(const FString&)
+{
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	ATileMapTerrainActor* Terrain = World ? World->SpawnActor<ATileMapTerrainActor>() : nullptr;
+	if (!TestNotNull(TEXT("Spawn terrain"), Terrain))
+	{
+		return false;
+	}
+	ON_SCOPE_EXIT { Terrain->Destroy(); };
+	Terrain->bGenerateCollision = false;
+	const FIntVector First(0, 0, 0);
+	const FIntVector Second(1, 0, 0);
+	const FIntVector Moved(16, 0, 0);
+	TestTrue(TEXT("Add occupied terrain tiles"), Terrain->AddBlocks({First, Second}, {0, 0}, {0, 0}));
+	TestTrue(TEXT("Paint tiles with implicit defaults"), Terrain->SetPathsPainted({First, Second}, true));
+	TestTrue(TEXT("An existing tile uses jagged edges"), Terrain->GetPaintedPathStyle(First).bJaggedEdges);
+
+	FTileMapPathStyle Cut;
+	Cut.Cut = ETileMapPathCut::PositiveXPositiveY;
+	TestTrue(TEXT("Repaint an existing tile with a diagonal"), Terrain->SetPathPainted(Second, true, &Cut));
+	TestTrue(TEXT("Move tile to another chunk"), Terrain->MoveBlock(Second, Moved));
+	TestTrue(TEXT("Moved tile retains the diagonal"), Terrain->GetPaintedPathStyle(Moved) == Cut);
+
+	FRawMesh Bake;
+	TArray<UMaterialInterface*> Materials;
+	if (TestTrue(TEXT("Build terrain bake"), TileMapEdModeToolkitLocal::BuildOptimizedRawMesh(Terrain, Bake, Materials)))
+	{
+		const auto& PathStyles = Bake.WedgeTexCoords[3];
+		TestEqual(TEXT("Bake retains the path UVs"), PathStyles.Num(), Bake.WedgeIndices.Num());
+		TestTrue(TEXT("Bake retains the jagged default"), PathStyles.ContainsByPredicate([](const FVector2D& Data) { return Data.X == -18.f; }));
+		TestTrue(TEXT("Bake retains the jagged diagonal"), PathStyles.ContainsByPredicate([](const FVector2D& Data) { return Data.X == -24.f; }));
+	}
+	TestTrue(TEXT("Erase the diagonal tile"), Terrain->SetPathPainted(Moved, false));
+	TestTrue(TEXT("Repaint with the default style"), Terrain->SetPathPainted(Moved, true));
+	TestTrue(TEXT("Erasing removed the stored diagonal"), Terrain->GetPaintedPathStyle(Moved).Cut == ETileMapPathCut::None);
+	return true;
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE

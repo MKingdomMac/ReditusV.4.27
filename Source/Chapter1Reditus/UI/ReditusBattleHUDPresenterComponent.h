@@ -99,8 +99,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Battle HUD") void SetLegacyWidgetsToHide(const TArray<UWidget*>& Widgets);
     UFUNCTION(BlueprintCallable, Category="Battle HUD") bool ExecuteLegacyCommand(AActor* Unit, EReditusHUDCommand Command);
     UFUNCTION(BlueprintCallable, Category="Battle HUD") bool ForwardGameplayInput(FName ActionName, FKey Key);
+    bool SubmitTutorialRageBait(AActor* Unit);
 
-    /** Compatibility pass-through for old installed nodes; RestoreVictoryFlow removes them. */
+    /** Legacy controller gate. Leave the outpost loss to the level's AfterBattleDrama event. */
     UFUNCTION(BlueprintCallable, Category="Battle HUD|Legacy")
     static bool TryBeginRecordedBattleResult(AActor* BattleController);
 
@@ -184,6 +185,7 @@ private:
     TWeakObjectPtr<AActor> PreviousLegacyUnit;
     TMap<TWeakObjectPtr<AActor>,int32> LastTurnCueCycles;
     TWeakObjectPtr<AActor> TrackedEncounter;
+    bool bTrackedAggroBoar=false;
     TSet<TWeakObjectPtr<AActor>> TrackedEncounterUnits;
     bool bTrackingEncounter = false;
     bool bStoppedClockForExit = false;

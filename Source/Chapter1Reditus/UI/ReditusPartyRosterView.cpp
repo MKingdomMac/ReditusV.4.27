@@ -9,6 +9,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "UObject/UnrealType.h"
+#include "UObject/StructOnScope.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
@@ -217,6 +218,54 @@ bool UReditusPartyRosterView::CanAddActiveCharacter(UObject* Controller, FName C
         Row(Table(PartyMembersPath), CharacterID);
 }
 
+bool UReditusPartyRosterView::CanRecruitRobot(UObject* Controller)
+{
+    using namespace ReditusPartyRosterViewPrivate;
+    if (!IsValid(Controller)) return false;
+    const auto Reserves = GetReserveCharacterIDs(Controller);
+    const int32 Capacity = GetReserveCapacity(Controller);
+    if (Reserves.Num() < Capacity) return true;
+    if (Reserves.Num() != Capacity || !Capacity || Active(Controller).Num() >= ReditusPartyCardSizing::ActiveSlots)
+        return false;
+    const auto* Units = MapProperty(Controller, TEXT("PlayerUnitDataID"));
+    return Reserves.ContainsByPredicate([&](FName ID) {
+        return MapValue(Controller, Units, ID) && CanAddActiveCharacter(Controller, ID);
+    });
+}
+
+FName UReditusPartyRosterView::PendingRobot(UObject* Controller, TArray<FName>& Candidates)
+{
+    using namespace ReditusPartyRosterViewPrivate;
+    Candidates.Reset();
+    if (!IsValid(Controller) || Active(Controller).Num() >= ReditusPartyCardSizing::ActiveSlots) return NAME_None;
+    // UnlockCharacterID appends a new ID only on success. The newest robot
+    // waits for a reserve place until the player picks an existing ally.
+    // Derive this from saved IDs so reloading between scenes keeps the choice.
+    auto IDs = GetReserveCharacterIDs(Controller);
+    if (IDs.Num() != GetReserveCapacity(Controller) + 1 || IDs.Num() < 2) return NAME_None;
+    const FName Recruit = IDs.Pop();
+    const auto* Members = Table(PartyMembersPath);
+    const auto* Units = MapProperty(Controller, TEXT("PlayerUnitDataID"));
+    if (!IsRobot(Members, Row(Members, Recruit)) || !MapValue(Controller, Units, Recruit)) return NAME_None;
+    for (FName ID : IDs)
+        if (Row(Members, ID) && MapValue(Controller, Units, ID)) Candidates.Add(ID);
+    return Candidates.Num() ? Recruit : NAME_None;
+}
+
+bool UReditusPartyRosterView::PromoteForRobot(UObject* Controller, FName Recruit, FName Selected)
+{
+    using namespace ReditusPartyRosterViewPrivate;
+    TArray<FName> Choices;
+    if (Recruit.IsNone() || PendingRobot(Controller, Choices) != Recruit || !Choices.Contains(Selected)) return false;
+    auto* Add = Controller->FindFunction(TEXT("AddCharacterIDToActiveParty"));
+    auto* ID = Add ? FindFProperty<FNameProperty>(Add, TEXT("CharacterID")) : nullptr;
+    if (!ID) return false;
+    FStructOnScope Args(Add);
+    ID->SetPropertyValue_InContainer(Args.GetStructMemory(), Selected);
+    Controller->ProcessEvent(Add, Args.GetStructMemory());
+    return Active(Controller).Contains(Selected) && GetReserveCharacterIDs(Controller).Contains(Recruit);
+}
+
 bool UReditusPartyRosterView::CanEnterBattleFromReserve(AActor* BattleController, FName CharacterID)
 {
     if (UReditusDefenseLibrary::HasEncounterRoster(BattleController)) return false;
@@ -285,14 +334,15 @@ void UReditusPartyRosterView::InspectPartyJoin(UObject* Controller, FName Charac
         bCanJoin = true;
         return;
     }
+    if (IsRobot(Members, Member))
+    {
+        bCanJoin = CanRecruitRobot(Controller);
+        bRobotRosterFull = !bCanJoin;
+        return;
+    }
     if (ActiveIDs.Num() < ReditusPartyCardSizing::ActiveSlots)
     {
         bCanJoin = bUseActiveSlot = true;
-        return;
-    }
-    if (IsRobot(Members, Member))
-    {
-        bRobotRosterFull = true;
         return;
     }
     for (FName Reserve : Reserves)

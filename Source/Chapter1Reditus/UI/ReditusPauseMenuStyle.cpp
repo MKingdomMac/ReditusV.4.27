@@ -1,4 +1,5 @@
 #include "ReditusPauseMenuStyle.h"
+#include "ReditusEncyclopedia.h"
 #include "ReditusBattleHUDSkin.h"
 #include "ReditusPartyCardSizing.h"
 #include "ReditusPartyDestroyControl.h"
@@ -506,6 +507,7 @@ namespace ReditusPauseMenuStylePrivate
         const TWeakObjectPtr<UUserWidget> Key(View);
         if (PauseViews.Contains(Key)) return;
         PauseViews.Add(Key);
+        ReditusEncyclopedia::Watch(View);
         ApplyAppearance(View);
         ReditusCorePreview::WatchInventory(View);
         WatchInventoryWheel(View);

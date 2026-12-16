@@ -1,6 +1,7 @@
 #include "CoreMinimal.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../ReditusEnemyRuntimeLibrary.h"
+#include "../../ReditusDifficultyRules.h"
 #include "../../ReditusDataLibrary.h"
 #include "../../ReditusEnemyPhaseComponent.h"
 #include "../../Data/ReditusEnemyRows.h"
@@ -90,6 +91,35 @@ bool FReditusEnemyExperienceTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Encounter reward cannot overflow"),UReditusEnemyRuntimeLibrary::CombineExperience(MAX_int32,99),MAX_int32);
     TestEqual(TEXT("Mixed levels add individual rewards"),UReditusEnemyRuntimeLibrary::CombineExperience(
         UReditusEnemyRuntimeLibrary::CalculateLevelExperience(20,1,0.15f),UReditusEnemyRuntimeLibrary::CalculateLevelExperience(20,5,0.15f)),52);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEasyEnemyTest,"Reditus.Enemies.Runtime.EasyDefense",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FReditusEasyEnemyTest::RunTest(const FString&)
+{
+    UClass* Class=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/BP_EnemyUnitBase.BP_EnemyUnitBase_C"));
+    if (!Class) return false;
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+    auto* Unit=World->SpawnActor<AActor>(Class);
+    auto* Easy=FindFProperty<FBoolProperty>(Class,TEXT("Easy Difficulty "));
+    auto* Fixed=FindFProperty<FBoolProperty>(Class,TEXT("OnlyNormalDifficulty"));
+    auto* Defense=FindFProperty<FIntProperty>(Class,TEXT("defense"));
+    if (!TestTrue(TEXT("Live enemy stat bindings"),Unit && Easy && Fixed && Defense)) return false;
+    Defense->SetPropertyValue_InContainer(Unit,31);
+    Easy->SetPropertyValue_InContainer(Unit,false);
+    UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+    TestEqual(TEXT("Standard"),Defense->GetPropertyValue_InContainer(Unit),31);
+    Easy->SetPropertyValue_InContainer(Unit,true);
+    Fixed->SetPropertyValue_InContainer(Unit,true);
+    UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+    TestEqual(TEXT("Exempt"),Defense->GetPropertyValue_InContainer(Unit),31);
+    Fixed->SetPropertyValue_InContainer(Unit,false);
+    UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+    UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+    TestEqual(TEXT("Once per actor"),Defense->GetPropertyValue_InContainer(Unit),25);
     return true;
 }
 

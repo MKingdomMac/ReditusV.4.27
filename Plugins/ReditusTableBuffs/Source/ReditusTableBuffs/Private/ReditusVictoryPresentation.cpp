@@ -4,6 +4,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateColorBrush.h"
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -14,6 +15,7 @@
 #include "Components/ProgressBar.h"
 #include "Components/ScaleBox.h"
 #include "Components/ScaleBoxSlot.h"
+#include "Components/SceneComponent.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
@@ -24,6 +26,10 @@
 #include "GameFramework/PlayerController.h"
 #include "Styling/CoreStyle.h"
 #include "TimerManager.h"
+#include "UObject/UnrealType.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 struct FReditusResultsPresentation
 {
@@ -45,6 +51,61 @@ struct FReditusResultsPresentation
     bool bCameraSettled = false;
     bool bPanelSettled = false;
     bool bRunning = true;
+
+    struct FPartySprite
+    {
+        TWeakObjectPtr<USceneComponent> Visual;
+        FRotator OriginalRelative;
+        FQuat InCameraSpace;
+    };
+    TArray<FPartySprite> Sprites;
+    TWeakObjectPtr<APlayerController> Player;
+    FDelegateHandle AfterCamera;
+
+    void TrackSprite(USceneComponent* Visual)
+    {
+        if (!IsValid(Visual) || Sprites.ContainsByPredicate(
+            [Visual](const FPartySprite& S) { return S.Visual.Get() == Visual; })) return;
+
+        // Pixel2D draws in local X/Z. Keep the original left/right facing, including
+        // any negative scale, and map those axes to screen right/left and screen up.
+        const float Side = FVector::DotProduct(Visual->GetForwardVector(), Start.GetUnitAxis(EAxis::Y));
+        Sprites.Add(FPartySprite{Visual, Visual->GetRelativeRotation(),
+            FQuat(FVector::UpVector, Side < 0.f ? -HALF_PI : HALF_PI)});
+    }
+
+    void FaceView(const FQuat& View)
+    {
+        for (const FPartySprite& Sprite : Sprites)
+        {
+            if (auto* Visual = Sprite.Visual.Get())
+                Visual->SetWorldRotation(View * Sprite.InCameraSpace);
+        }
+    }
+
+    void ReleaseSprites()
+    {
+        for (const FPartySprite& Sprite : Sprites)
+        {
+            if (auto* Visual = Sprite.Visual.Get())
+                Visual->SetRelativeRotation(Sprite.OriginalRelative);
+        }
+        Sprites.Reset();
+    }
+
+    void AfterCameraUpdate(UWorld* UpdatedWorld, ELevelTick, float)
+    {
+        if (UpdatedWorld != World.Get() || !bRunning || !Sprites.Num()) return;
+        auto* PC = Player.Get();
+        if (!PC || !IsValid(PC->PlayerCameraManager) || !Camera.IsValid() || PC->GetViewTarget() != StaticCamera.Get())
+        {
+            ReleaseSprites();
+            return;
+        }
+        // The timer moves the component before the camera manager blends view
+        // targets. Follow this frame's final POV, including its pitch and roll.
+        FaceView(PC->PlayerCameraManager->GetCameraRotation().Quaternion());
+    }
 };
 
 namespace ReditusVictoryPresentation
@@ -291,6 +352,8 @@ namespace ReditusVictoryPresentation
         {
             if (!Presentation.bRunning) return;
             Presentation.bRunning = false;
+            FWorldDelegates::OnWorldPostActorTick.Remove(Presentation.AfterCamera);
+            Presentation.ReleaseSprites();
             if (auto* Camera = Presentation.Camera.Get())
             {
                 Camera->SetRelativeTransform(Presentation.OriginalRelative);
@@ -512,13 +575,14 @@ namespace ReditusVictoryPresentation
         auto* World = Widget->GetWorld();
         if (!World) return;
         const bool bStart = !Active || !Active->bRunning || Active->World.Get() != World ||
-            Active->StaticCamera.Get() != StaticCamera;
+            Active->StaticCamera.Get() != StaticCamera || Active->Player.Get() != Player;
         const float Now = World->GetTimeSeconds();
         if (bStart)
         {
             Finish(Active);
             Active = MakeShared<FReditusResultsPresentation>();
             Active->World = World;
+            Active->Player = Player;
             Active->StaticCamera = StaticCamera;
             Active->CameraStartTime = Now;
             auto* Camera = IsValid(Player) && IsValid(StaticCamera) ? StaticCamera->FindComponentByClass<UCameraComponent>() : nullptr;
@@ -547,6 +611,18 @@ namespace ReditusVictoryPresentation
         }
         if (IsValid(Player) && Active->Camera.IsValid())
         {
+            for (AActor* Unit : Party)
+            {
+                if (!IsValid(Unit) || Unit->IsHidden()) continue;
+                const auto* Property = FindFProperty<FObjectPropertyBase>(Unit->GetClass(), TEXT("Pixel2D"));
+                auto* Visual = Property ? Cast<USceneComponent>(Property->GetObjectPropertyValue_InContainer(Unit)) : nullptr;
+                if (Visual && Visual != Unit->GetRootComponent()) Active->TrackSprite(Visual);
+            }
+            if (Active->Sprites.Num() && !Active->AfterCamera.IsValid())
+            {
+                Active->AfterCamera = FWorldDelegates::OnWorldPostActorTick.AddSP(
+                    Active.ToSharedRef(), &FReditusResultsPresentation::AfterCameraUpdate);
+            }
             if (!bStart || Player->GetViewTarget() != StaticCamera)
             {
                 Player->SetViewTargetWithBlend(StaticCamera, bStart ? BlendDuration : 0.f);
@@ -565,3 +641,42 @@ namespace ReditusVictoryPresentation
         Active.Reset();
     }
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusRewardSpriteTest, "Reditus.Battle.Rewards.SpriteFacing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusRewardSpriteTest::RunTest(const FString&)
+{
+    TSharedPtr<FReditusResultsPresentation> Shot = MakeShared<FReditusResultsPresentation>();
+    Shot->Start = FTransform(FRotator(-5.f, -90.f, 0.f));
+    auto* Parent = NewObject<USceneComponent>();
+    Parent->SetWorldRotation(FRotator(0.f, 90.f, 0.f));
+    auto* Hero = NewObject<USceneComponent>();
+    auto* Reversed = NewObject<USceneComponent>();
+    Hero->SetupAttachment(Parent);
+    Reversed->SetupAttachment(Parent);
+    Hero->SetRelativeRotation(FRotator(0.f, -90.f, 0.f));
+    Reversed->SetRelativeRotation(FRotator(0.f, 90.f, 0.f));
+    Reversed->SetRelativeScale3D(FVector(-2.f, 2.f, 2.f));
+    const FTransform HeroStart = Hero->GetRelativeTransform();
+    const FTransform ReversedStart = Reversed->GetRelativeTransform();
+    Shot->TrackSprite(Hero);
+    Shot->TrackSprite(Reversed);
+    const FQuat End = Shot->Start.GetRotation() * FRotator(7.f, 25.f, 0.f).Quaternion();
+    for (int32 Frame = 0; Frame <= 30; ++Frame)
+    {
+        const FQuat View = FQuat::Slerp(Shot->Start.GetRotation(), End, Frame / 30.f);
+        Shot->FaceView(View);
+        TestTrue(TEXT("Hero stays upright"), Hero->GetUpVector().Equals(View.GetUpVector()));
+        TestTrue(TEXT("Hero faces the screen"), Hero->GetForwardVector().Equals(View.GetRightVector()));
+        TestTrue(TEXT("Reversed facing is preserved"), Reversed->GetForwardVector().Equals(-View.GetRightVector()));
+    }
+    Shot->TrackSprite(Hero); // The level-up panel reuses the victory shot.
+    TestEqual(TEXT("No duplicate snapshots"), Shot->Sprites.Num(), 2);
+    ReditusVictoryPresentation::Finish(Shot);
+    TestTrue(TEXT("Hero restored"), Hero->GetRelativeTransform().Equals(HeroStart));
+    TestTrue(TEXT("Reversed sprite restored with original scale"), Reversed->GetRelativeTransform().Equals(ReversedStart));
+    return true;
+}
+#endif

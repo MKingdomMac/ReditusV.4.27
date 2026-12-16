@@ -1,5 +1,4 @@
 #include "ReditusOverworldEncounterComponent.h"
-#include "ReditusDefenseEncounter.h"
 #include "../Presentation/ReditusAmpPresentationComponent.h"
 #include "AIController.h"
 #include "Camera/PlayerCameraManager.h"
@@ -149,43 +148,125 @@ bool UReditusOverworldEncounterComponent::IsInsideRearApproach(FVector Enemy,FVe
     return FVector::DotProduct(-Facing,Direction)>=FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(HalfAngle,1.f,89.f)));
 }
 
+void UReditusOverworldEncounterComponent::GuideApproach(bool bGuided, FVector FacingDirection)
+{
+    bGuidedApproach=bGuided;
+    bGuidedCloakSeen=false;
+    GuidedFacing=FacingDirection.GetSafeNormal2D();
+    if (!GuidedFacing.IsNearlyZero()) LastMovingFacing=GuidedFacing;
+    ReleaseSight();
+    if (bGuided) SetFlag(GetOwner(),TEXT("IsAmbushed"),false);
+}
+
 FVector UReditusOverworldEncounterComponent::Facing() const
 {
+    if (bGuidedApproach) return GuidedFacing;
     const FVector Velocity=GetOwner()->GetVelocity().GetSafeNormal2D();
     if (!Velocity.IsNearlyZero()) return Velocity;
     return LastMovingFacing.IsNearlyZero() ? GetOwner()->GetActorForwardVector() : LastMovingFacing;
 }
 
-bool UReditusOverworldEncounterComponent::DirectRearApproach(AActor* Player) const
+bool UReditusOverworldEncounterComponent::HasClearPath(AActor* Player) const
 {
-    if (!Enabled || !IsValid(Player) || !IsValid(GetOwner()) || !IsInsideRearApproach(GetOwner()->GetActorLocation(),Facing(),
-        Player->GetActorLocation(),RearApproachRange,RearHalfAngleDegrees,MaximumHeightDifference)) return false;
-    if (!RequireClearPath || !GetWorld()) return true;
+    if (!RequireClearPath) return true;
+    if (!GetWorld()) return false;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(ReditusRearApproach),false,GetOwner());
     Query.AddIgnoredActor(Player);
-    FHitResult Hit;
-    return !GetWorld()->LineTraceSingleByChannel(Hit,GetOwner()->GetActorLocation()+FVector(0,0,30),
+    return !GetWorld()->LineTraceTestByChannel(GetOwner()->GetActorLocation()+FVector(0,0,30),
         Player->GetActorLocation()+FVector(0,0,30),ECC_Visibility,Query);
+}
+
+void UReditusOverworldEncounterComponent::ReleaseSight()
+{
+    if (auto* Perception=HeldSight.Get())
+    {
+        // Cloak owns sight until its own release event.
+        if (!Flag(Perception->GetOwner(),TEXT("PlayerIsCloaked")))
+            Perception->SetSenseEnabled(UAISense_Sight::StaticClass(),true);
+    }
+    HeldSight.Reset();
+    LastRearPlayer.Reset();
+    LastRearTime=-1.e20;
+}
+
+void UReditusOverworldEncounterComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+    ReleaseSight();
+    Super::EndPlay(Reason);
+}
+
+void UReditusOverworldEncounterComponent::UpdateClosingRun(APawn* Player)
+{
+    // The controller can look down the next patrol leg before the walking sprite turns.
+    // Only guard the last few steps of a committed approach. Never clear an active chase.
+    constexpr float ClosingRange=325.f;
+    const FVector ToEnemy=GetOwner()->GetActorLocation()-Player->GetActorLocation();
+    if (!Enabled || RearApproachGraceSeconds<=0.f || ToEnemy.SizeSquared2D()>FMath::Square(ClosingRange)
+        || FMath::Abs(ToEnemy.Z)>MaximumHeightDifference
+        || FVector::DotProduct(Player->GetVelocity(),ToEnemy.GetSafeNormal2D())<=100.f)
+    {
+        ReleaseSight();
+        return;
+    }
+
+    auto* Pawn=Cast<APawn>(GetOwner());
+    auto* AI=Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
+    auto* Perception=AI ? AI->FindComponentByClass<UAIPerceptionComponent>() : nullptr;
+    if (Perception!=HeldSight.Get() || LastRearPlayer.Get()!=Player) ReleaseSight();
+    const auto SightID=UAISense::GetSenseID<UAISense_Sight>();
+    const auto* Seen=Perception ? Perception->GetActorInfo(*Player) : nullptr;
+    const auto* Board=AI ? AI->GetBlackboardComponent() : nullptr;
+    if (!Perception || !SightID.IsValid() || Flag(AI,TEXT("PlayerIsCloaked")) || Flag(AI,TEXT("IsSeen"))
+        || Flag(AI,TEXT("ShouldNotBeSeen")) || (Seen && Seen->IsSenseActive(SightID))
+        || (Board && Board->GetBlackboardAsset() && Board->GetValueAsBool(TEXT("CanSeePlayer"))))
+    {
+        ReleaseSight();
+        return;
+    }
+
+    const float Angle=FMath::Min(60.f,RearHalfAngleDegrees);
+    const auto Behind=[&](FVector Direction) {
+        return IsInsideRearApproach(GetOwner()->GetActorLocation(),Direction,Player->GetActorLocation(),
+            ClosingRange,Angle,MaximumHeightDifference);
+    };
+    const FVector Current=Facing();
+    const double Now=GetWorld()->GetTimeSeconds();
+    if (Behind(Current))
+    {
+        ApproachFacing=Current;
+        LastRearTime=Now;
+    }
+    else if (Now-LastRearTime>FMath::Min(.5f,RearApproachGraceSeconds) || !Behind(ApproachFacing))
+    {
+        ReleaseSight();
+        return;
+    }
+    if (!HasClearPath(Player))
+    {
+        ReleaseSight();
+        return;
+    }
+    if (!HeldSight.IsValid())
+    {
+        if (!Perception->GetPerceptionFilter().ShouldRespondToChannel(SightID)) return;
+        HeldSight=Perception;
+        Perception->SetSenseEnabled(UAISense_Sight::StaticClass(),false);
+    }
+    LastRearPlayer=Player;
 }
 
 bool UReditusOverworldEncounterComponent::IsRearAmbush(AActor* Player) const
 {
     if (!Player) Player=UGameplayStatics::GetPlayerPawn(this,0);
-    if (DirectRearApproach(Player)) return true;
-    // A turn at contact may use a recent rear approach, never a distant/stale overlap.
-    if (!Enabled || !IsValid(Player) || LastRearPlayer.Get()!=Player || !GetWorld()
-        || GetWorld()->GetTimeSeconds()-LastRearTime>FMath::Clamp(RearApproachGraceSeconds,0.f,0.5f)) return false;
-    const FVector Offset=Player->GetActorLocation()-GetOwner()->GetActorLocation();
-    if (Offset.SizeSquared2D()>FMath::Square(FMath::Max(0.f,RearApproachRange))
-        || FMath::Abs(Offset.Z)>FMath::Max(0.f,MaximumHeightDifference)) return false;
-    if (RequireClearPath)
-    {
-        FCollisionQueryParams Query(SCENE_QUERY_STAT(ReditusRearGrace),false,GetOwner()); Query.AddIgnoredActor(Player);
-        FHitResult Hit;
-        if (GetWorld()->LineTraceSingleByChannel(Hit,GetOwner()->GetActorLocation()+FVector(0,0,30),
-            Player->GetActorLocation()+FVector(0,0,30),ECC_Visibility,Query)) return false;
-    }
-    return true;
+    if (!Enabled || !IsValid(Player) || !IsValid(GetOwner()) || !GetWorld()) return false;
+    const auto AtContact=[&](FVector Direction) {
+        return IsInsideRearApproach(GetOwner()->GetActorLocation(),Direction,Player->GetActorLocation(),
+            ContactRange(),RearHalfAngleDegrees,MaximumHeightDifference);
+    };
+    if (AtContact(Facing())) return HasClearPath(Player);
+    return !bGuidedApproach && LastRearPlayer.Get()==Player && HeldSight.IsValid()
+        && GetWorld()->GetTimeSeconds()-LastRearTime<=FMath::Clamp(RearApproachGraceSeconds,0.f,.5f)
+        && AtContact(ApproachFacing) && HasClearPath(Player);
 }
 
 bool UReditusOverworldEncounterComponent::CanStartEncounter(AActor* Player) const
@@ -218,11 +299,12 @@ void UReditusOverworldEncounterComponent::TickComponent(float DeltaTime,ELevelTi
     Super::TickComponent(DeltaTime,TickType,Function);
     if (!IsValid(GetOwner()) || !GetWorld() || !GetWorld()->IsGameWorld()) return;
     UpdateLevelLabel();
+    if (bGuidedApproach) return;
     const FVector Velocity=GetOwner()->GetVelocity();
     if (Velocity.SizeSquared2D()>25.f) LastMovingFacing=Velocity.GetSafeNormal2D();
     auto* Player=UGameplayStatics::GetPlayerPawn(this,0);
-    if (!CanStartEncounter(Player)) return;
-    if (DirectRearApproach(Player)) { LastRearPlayer=Player; LastRearTime=GetWorld()->GetTimeSeconds(); }
+    if (!Player || !CanStartEncounter(Player)) { ReleaseSight(); return; }
+    UpdateClosingRun(Player);
     SetFlag(GetOwner(),TEXT("IsAmbushed"),IsRearAmbush(Player));
     TryStartRearAmbush();
 }
@@ -230,7 +312,6 @@ void UReditusOverworldEncounterComponent::TickComponent(float DeltaTime,ELevelTi
 void UReditusOverworldLibrary::RefreshRearAmbush(AActor* Enemy)
 {
     if (!IsValid(Enemy)) return;
-    if (auto* Defense=AReditusDefenseEncounter::FindFor(Enemy)) Defense->BeginAttackerBattle(Enemy);
     auto* Encounter=Enemy->FindComponentByClass<UReditusOverworldEncounterComponent>();
     if (Encounter)
     {
@@ -246,6 +327,13 @@ void UReditusOverworldLibrary::SetCloakedPlayerAwareness(AAIController* Controll
     auto* Perception=Controller->FindComponentByClass<UAIPerceptionComponent>();
     if (Cloaked)
     {
+        // Remember even a press and release delivered within one input frame.
+        if (auto* Pawn=Controller->GetPawn())
+            if (auto* Encounter=Pawn->FindComponentByClass<UReditusOverworldEncounterComponent>())
+            {
+                Encounter->ReleaseSight();
+                Encounter->bGuidedCloakSeen=Encounter->bGuidedApproach;
+            }
         SetFlag(Controller,TEXT("IsSeen"),false);
         auto* Board=Controller->GetBlackboardComponent();
         if (Board && Board->GetBlackboardAsset())

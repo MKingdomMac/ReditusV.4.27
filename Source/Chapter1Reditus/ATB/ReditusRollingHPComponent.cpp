@@ -1,4 +1,5 @@
 #include "ReditusRollingHPComponent.h"
+#include "ReditusStormOpening.h"
 #include "ReditusATBComponent.h"
 #include "GameFramework/Actor.h"
 #include "UObject/UnrealType.h"
@@ -140,6 +141,7 @@ int32 UReditusRollingHPLibrary::GetHPForCalculation(AActor* Unit)
 }
 int32 UReditusRollingHPLibrary::ResolveHPWrite(AActor* Unit,int32 RequestedHP)
 {
+    RequestedHP=ReditusStorm::GuardOpeningHit(Unit,RequestedHP);
     if (auto* Component=Rolling(Unit)) return Component->ResolveWrite(RequestedHP);
     return RequestedHP;
 }

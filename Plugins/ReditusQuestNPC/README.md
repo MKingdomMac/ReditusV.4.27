@@ -39,6 +39,12 @@ For a talk or scripted objective, use **Report Objective Event**. Match **Object
 
 For a map destination, add a **Reach Location** objective and a matching row in **`DT_QuestObjectives`** with the quest, stage ID, and objective ID. Place **`BP_QuestObjective_New`** and select that row on its quest objective component. To count arrival, call **Report Objective Reached** on the component from the destination trigger Blueprint with a unique event ID.
 
+## Have an NPC leave on the next visit
+
+Set **Departure Quest** in `DT_QuestNPCs` to the quest started by the relevant dialogue choice. On the placed actor's **Reditus Quest NPC** component, give it a unique **Persistent NPC ID** and choose **Until Reload Dialogue** under **Persistence**. The NPC stays for the rest of this visit, loses the quest marker, and uses that dialogue if approached again. Loading the map again removes the NPC for that save. Leave **Until Reload Dialogue** empty for the usual immediate departure.
+
+For example, the girl by the well in Rediit Camp uses `GirlByTheWellNegativeResponse` after a lie. Telling the truth takes a separate branch and grants the Child's Relic once.
+
 ## Connect a cutscene
 
 - For a scene that starts after a quest completes, add it under **Quest Settings → On Complete Sequences**. For a scene that starts from a specific conversation branch, add **Reditus Quest Action → Play Quest Scene** to that node and fill in **Scene**.

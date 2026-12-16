@@ -6,6 +6,7 @@
 #include "MovieSceneSequencePlayer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Level.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -43,6 +44,23 @@ namespace
         auto* Actor = Cast<ALevelSequenceActor>(ReditusQuestNPCReflection::ReadObject(
             const_cast<APlayerController*>(Controller), TEXT("Current Sequence ")));
         return IsValid(Actor) && Actor->GetWorld() == Controller->GetWorld() ? Actor : nullptr;
+    }
+
+    // AfterBattleDrama plays these actors directly, outside the controller's
+    // Play Level Sequence node. Their dialogue still needs the normal resume
+    // callback, including when the last line closes via voice or auto-advance.
+    UMovieSceneSequencePlayer* OutpostDialoguePlayer(UWorld* World)
+    {
+        if (!World || !World->PersistentLevel ||
+            UGameplayStatics::GetCurrentLevelName(World, true) != TEXT("Heremus")) return nullptr;
+        static const FName Names[] = { TEXT("AugustusAssBeat"), TEXT("AugustusFleeing") };
+        for (FName Name : Names)
+        {
+            auto* Actor = FindObjectFast<ALevelSequenceActor>(World->PersistentLevel, Name);
+            auto* Player = IsValid(Actor) ? Actor->GetSequencePlayer() : nullptr;
+            if (IsValid(Player) && (Player->IsPlaying() || Player->IsPaused())) return Player;
+        }
+        return nullptr;
     }
 
     bool SkipKey(const FKey& Key)
@@ -727,8 +745,8 @@ UMovieSceneSequencePlayer* UReditusSequenceSkipSubsystem::FindSequencePlayer(APl
         if (IsValid(Player) && (Player->IsPaused() || Player->IsPlaying()))
             return Player;
     }
-    return HasActiveSequence() && UGameplayStatics::GetPlayerController(World, 0) == Controller
-        ? SequencePlayer : nullptr;
+    if (UGameplayStatics::GetPlayerController(World, 0) != Controller) return nullptr;
+    return HasActiveSequence() ? SequencePlayer : OutpostDialoguePlayer(World);
 }
 
 void UReditusSequenceSkipSubsystem::ObserveDialogue(UUserWidget* Dialogue, bool PlaySequenceCue)
@@ -736,9 +754,10 @@ void UReditusSequenceSkipSubsystem::ObserveDialogue(UUserWidget* Dialogue, bool 
     if (!IsValid(Dialogue) || !Dialogue->IsInViewport() || !Dialogue->IsVisible()) return;
     auto* Controller = Dialogue->GetOwningPlayer();
     auto* Player = FindSequencePlayer(Controller);
-    if (!Player || !Player->IsPaused()
-        || ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")) != Dialogue)
-        return;
+    if (!Player || !Player->IsPaused()) return;
+    auto* Current = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")));
+    if (Current != Dialogue && (IsValid(Current) && Current->IsInViewport())) return;
+    if (Current != Dialogue && Player != OutpostDialoguePlayer(Controller->GetWorld())) return;
 
     if (ObservedDialogue.Get() != Dialogue || DialogueSequence.Get() != Player)
     {

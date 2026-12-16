@@ -119,15 +119,20 @@ bool FReditusCombatMigrationDifficultyTest::RunTest(const FString& Parameters)
 	Stats.MaxHP = 101;
 	Stats.Attack = 101;
 	Stats.MaxMP = 25;
-	Stats.Defense = 30;
+	Stats.Defense = 31;
+	Stats.MagicDefense = 30;
 	FReditusUnitStats Result = UReditusDifficultyRules::ApplyEnemyDifficultyToStats(Stats, true, false);
 	TestEqual(TEXT("Easy HP scales to 80%, rounded up"), Result.MaxHP, 81);
 	TestEqual(TEXT("Easy attack scales to 80%, rounded up"), Result.Attack, 81);
 	TestEqual(TEXT("Easy MP stays unchanged"), Result.MaxMP, 25);
-	TestEqual(TEXT("Easy defense stays unchanged"), Result.Defense, 30);
+	TestEqual(TEXT("Easy defense scales to 80%, rounded up"), Result.Defense, 25);
+	TestEqual(TEXT("Magic defense stays unchanged"), Result.MagicDefense, 30);
+	TestEqual(TEXT("Normal defense stays unchanged"),
+		UReditusDifficultyRules::ApplyEnemyDifficultyToStats(Stats,false,false).Defense,31);
 	Result = UReditusDifficultyRules::ApplyEnemyDifficultyToStats(Stats, true, true);
 	TestEqual(TEXT("Opt-out enemy preserves HP"), Result.MaxHP, 101);
 	TestEqual(TEXT("Opt-out enemy preserves attack"), Result.Attack, 101);
+	TestEqual(TEXT("Opt-out enemy preserves defense"), Result.Defense, 31);
 	TestFalse(TEXT("Enemy AMP disabled on easy"), UReditusDifficultyRules::CanEnemyUseAMP(true, true));
 	TestTrue(TEXT("Enemy AMP enabled on hard when allowed"), UReditusDifficultyRules::CanEnemyUseAMP(true, false));
 	return true;

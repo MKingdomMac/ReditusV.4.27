@@ -7,6 +7,7 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/ScopeExit.h"
 #include "ProceduralMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/UnrealType.h"
@@ -19,6 +20,8 @@ namespace
 		TArray<int32> Triangles;
 		TArray<FVector> Normals;
 		TArray<FVector2D> UV0;
+		TArray<FVector2D> PathLocalUV;
+		TArray<FVector2D> PathStyleUV;
 		TArray<FColor> VertexColors;
 		TArray<FProcMeshTangent> Tangents;
 	};
@@ -57,6 +60,8 @@ namespace
 					);
 				OutOverlay.Normals.Add(Source.Normals[SourceVertexIndex]);
 				OutOverlay.UV0.Add(Source.UV0[SourceVertexIndex]);
+				OutOverlay.PathLocalUV.Add(Source.PathLocalUV[SourceVertexIndex]);
+				OutOverlay.PathStyleUV.Add(Source.PathStyleUV[SourceVertexIndex]);
 				OutOverlay.VertexColors.Add(
 					Source.VertexColors[SourceVertexIndex]
 				);
@@ -1107,19 +1112,35 @@ bool ATileMapTerrainActor::HasPaintedPath(
 	return PaintedPathLookup.Contains(GridPosition);
 }
 
+FTileMapPathStyle ATileMapTerrainActor::GetPaintedPathStyle(const FIntVector& GridPosition) const
+{
+	if (const FTileMapPathStyle* Style = PaintedPathStyles.Find(GridPosition))
+	{
+		return *Style;
+	}
+	FTileMapPathStyle Style;
+	Style.bJaggedEdges = bDefaultJaggedPathEdges;
+	return Style;
+}
+
 bool ATileMapTerrainActor::SetPathPainted(
 	const FIntVector& GridPosition,
-	bool bPainted
+	bool bPainted,
+	const FTileMapPathStyle* Style
 )
 {
-	TArray<FIntVector> GridPositions;
-	GridPositions.Add(GridPosition);
-	return SetPathsPainted(GridPositions, bPainted);
+	TMap<FIntVector, FTileMapPathStyle> Styles;
+	if (Style)
+	{
+		Styles.Add(GridPosition, *Style);
+	}
+	return SetPathsPainted({GridPosition}, bPainted, Styles);
 }
 
 bool ATileMapTerrainActor::SetPathsPainted(
 	const TArray<FIntVector>& GridPositions,
-	bool bPainted
+	bool bPainted,
+	const TMap<FIntVector, FTileMapPathStyle>& Styles
 )
 {
 	if (GridPositions.Num() == 0)
@@ -1137,21 +1158,29 @@ bool ATileMapTerrainActor::SetPathsPainted(
 		}
 
 		const bool bWasPainted = HasPaintedPath(GridPosition);
-
-		if (bWasPainted == bPainted)
+		const FTileMapPathStyle* Style = Styles.Find(GridPosition);
+		if (bWasPainted == bPainted && (!bPainted || !Style || *Style == GetPaintedPathStyle(GridPosition)))
 		{
 			continue;
 		}
 
 		if (bPainted)
 		{
-			PaintedPathBlocks.Add(GridPosition);
-			PaintedPathLookup.Add(GridPosition);
+			if (!bWasPainted)
+			{
+				PaintedPathBlocks.Add(GridPosition);
+				PaintedPathLookup.Add(GridPosition);
+			}
+			if (Style)
+			{
+				PaintedPathStyles.Add(GridPosition, *Style);
+			}
 		}
 		else
 		{
 			PaintedPathBlocks.RemoveSingle(GridPosition);
 			PaintedPathLookup.Remove(GridPosition);
+			PaintedPathStyles.Remove(GridPosition);
 		}
 
 		for (int32 XOffset = -1; XOffset <= 1; ++XOffset)
@@ -3711,6 +3740,7 @@ bool ATileMapTerrainActor::RemoveBlock(
 
 	PaintedPathBlocks.RemoveSingle(GridPosition);
 	PaintedPathLookup.Remove(GridPosition);
+	PaintedPathStyles.Remove(GridPosition);
 	ModularTerrainBlocks.RemoveSingle(GridPosition);
 	ModularTerrainBlockLookup.Remove(GridPosition);
 
@@ -3875,6 +3905,11 @@ bool ATileMapTerrainActor::MoveBlock(
 		PaintedPathBlocks.Add(ToGridPosition);
 		PaintedPathLookup.Remove(FromGridPosition);
 		PaintedPathLookup.Add(ToGridPosition);
+		FTileMapPathStyle Style;
+		if (PaintedPathStyles.RemoveAndCopyValue(FromGridPosition, Style))
+		{
+			PaintedPathStyles.Add(ToGridPosition, Style);
+		}
 	}
 
 	if (IsBlockExcludedFromContinuousTerrain(FromGridPosition))
@@ -4067,6 +4102,7 @@ void ATileMapTerrainActor::ClearBlocks()
 	BlockTileTypes.Reset();
 	BlockRotations.Reset();
 	PaintedPathBlocks.Reset();
+	PaintedPathStyles.Reset();
 	ModularTerrainBlocks.Reset();
 	OccupancyLookup.Reset();
 	PaintedPathLookup.Reset();
@@ -4085,6 +4121,7 @@ void ATileMapTerrainActor::CreateTestGrid(
 	BlockTileTypes.Reset();
 	BlockRotations.Reset();
 	PaintedPathBlocks.Reset();
+	PaintedPathStyles.Reset();
 	ModularTerrainBlocks.Reset();
 
 	GridWidth = FMath::Max(GridWidth, 1);
@@ -4327,6 +4364,13 @@ void ATileMapTerrainActor::NormalizeBlockMetadata()
 		}
 
 		UniquePathBlocks.Add(GridPosition);
+	}
+	for (auto It = PaintedPathStyles.CreateIterator(); It; ++It)
+	{
+		if (!UniquePathBlocks.Contains(It.Key()))
+		{
+			It.RemoveCurrent();
+		}
 	}
 
 	TSet<FIntVector> UniqueModularTerrainBlocks;
@@ -5766,6 +5810,64 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 			BlockMinimum.X,
 			BlockMinimum.Y
 		);
+		const int32 FirstBlockVertex = Section.Vertices.Num();
+		ON_SCOPE_EXIT
+		{
+			if (PaintedPathLookup.Num() == 0)
+			{
+				return;
+			}
+			const int32 EndVertex = Section.Vertices.Num();
+			bool bHasPathCoverage = false;
+			for (int32 Vertex = FirstBlockVertex; Vertex < EndVertex; ++Vertex)
+			{
+				if (Section.VertexColors[Vertex].G < 255)
+				{
+					bHasPathCoverage = true;
+					break;
+				}
+			}
+			if (!bHasPathCoverage)
+			{
+				return;
+			}
+
+			// The tile master reads UV2 as tile-local XY and UV3 as a constant
+			// style and edge flags. -16 suppresses the old feather on adjacent tiles.
+			FVector2D StyleUV(-16.f, 0.f);
+			if (IsVisiblePaintedPathBlock(GridPosition))
+			{
+				const FTileMapPathStyle Style = GetPaintedPathStyle(GridPosition);
+				const int32 Cut = static_cast<int32>(Style.Cut);
+				StyleUV.X = -17.f - 2 * Cut - int32(Style.bJaggedEdges);
+				uint32 ExposedEdges = 0;
+				if (Style.bJaggedEdges)
+				{
+					static const FIntVector Offsets[] = {
+						FIntVector(-1, 0, 0), FIntVector(1, 0, 0), FIntVector(0, -1, 0), FIntVector(0, 1, 0)
+					};
+					for (int32 Side = 0; Side < UE_ARRAY_COUNT(Offsets); ++Side)
+					{
+						const FIntVector Neighbor = GridPosition + Offsets[Side];
+						const int32 NeighborCut = static_cast<int32>(GetPaintedPathStyle(Neighbor).Cut);
+						const bool bCutOnPositiveSide = Side < 2 ? NeighborCut == 2 || NeighborCut == 3 : NeighborCut >= 3;
+						const bool bCutTouchesSharedSide = NeighborCut != 0 && bCutOnPositiveSide == ((Side & 1) == 0);
+						if (!IsVisiblePaintedPathBlock(Neighbor) || bCutTouchesSharedSide)
+						{
+							ExposedEdges |= 1u << Side;
+						}
+					}
+				}
+				StyleUV.Y = ExposedEdges + 16 * (GetTypeHash(GridPosition) % 61);
+			}
+			Section.PathLocalUV.SetNumZeroed(EndVertex);
+			Section.PathStyleUV.SetNumZeroed(EndVertex);
+			for (int32 Vertex = FirstBlockVertex; Vertex < EndVertex; ++Vertex)
+			{
+				Section.PathLocalUV[Vertex] = (FVector2D(Section.Vertices[Vertex]) - BlockMinimum2D) / SafeGridSize;
+				Section.PathStyleUV[Vertex] = StyleUV;
+			}
+		};
 
 		auto GetCliffBaseBlendHeight =
 			[&](
@@ -11688,6 +11790,11 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 		const int32 TileType = TileTypes[SectionIndex];
 		FTileMapContinuousSection* Section =
 			SectionsByTileType.Find(TileType);
+		if (Section)
+		{
+			Section->PathLocalUV.SetNumZeroed(Section->Vertices.Num());
+			Section->PathStyleUV.SetNumZeroed(Section->Vertices.Num());
+		}
 		FTileMapContinuousSection PathOverlaySection;
 
 		if (
@@ -11717,6 +11824,9 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 			RenderSection->Triangles,
 			RenderSection->Normals,
 			RenderSection->UV0,
+			TArray<FVector2D>(),
+			RenderSection->PathLocalUV,
+			RenderSection->PathStyleUV,
 			RenderSection->VertexColors,
 			RenderSection->Tangents,
 			bGenerateCollision && !bPathOverlayOnly
