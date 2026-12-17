@@ -1,5 +1,6 @@
 #include "ReditusATBComponent.h"
 #include "../ReditusDifficultyRules.h"
+#include "../ReditusSkillRequirements.h"
 #include "../Presentation/ReditusAmpPresentationComponent.h"
 #include "ReditusHackTargeting.h"
 #include "ReditusATBCore.h"
@@ -8,6 +9,7 @@
 #include "ReditusFirstBattleRescue.h"
 #include "../UI/ReditusBattleHUDPresenterComponent.h"
 #include "../ReditusEnemyPhaseComponent.h"
+#include "../Data/ReditusEnemyRows.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -263,7 +265,7 @@ namespace
 
     bool ResolveAffordableConfusionSkill(AActor* Unit,FName ID,TSubclassOf<AActor>& SkillClass)
     {
-        if (ID.IsNone()) return false;
+        if (ID.IsNone() || ReditusSkillRequirements::MissingRangedWeapon(Unit,ID)) return false;
         UClass* Library=LoadClass<UObject>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGFunctionLibrary.BP_JRPGFunctionLibrary_C"));
         UObject* Defaults=Library ? Library->GetDefaultObject() : nullptr;
         UFunction* Function=Defaults ? Defaults->FindFunction(TEXT("GetSkillDefinition")) : nullptr;
@@ -302,6 +304,67 @@ namespace
     {
         const auto* Field=IsValid(Object) ? FindFProperty<FObjectPropertyBase>(Object->GetClass(),Name) : nullptr;
         return Field ? Field->GetObjectPropertyValue_InContainer(Object) : nullptr;
+    }
+
+    // The encounter spawns all active party members, including allies knocked
+    // out in the field. They never get a turn or a new death notification.
+    // Register those KOs before combat so the last living ally can end the
+    // fight and Phoenix Down can find the same actors as an in-battle KO.
+    void RegisterOpeningKnockouts(AActor* Controller)
+    {
+        UObject* Battle=ReadObject(Controller,TEXT("currentBattle"));
+        const auto Party=ActorList(Battle,TEXT("playerUnits"));
+        if (!Party.ContainsByPredicate([](AActor* Unit)
+            { return IsLegacyPlayer(Unit) && ReadNumber(Unit,TEXT("currentHP"),0)>0; })) return;
+
+        // Reused encounter actors can keep IDs from the previous fight. The
+        // result handler writes those IDs back at zero HP after saving the
+        // survivors. A field revival must win over a stale knockout record.
+        auto* Dead=FindFProperty<FMapProperty>(Battle->GetClass(),TEXT("DeadCharactersByID"));
+        if (Dead && CastField<FNameProperty>(Dead->KeyProp))
+        {
+            FScriptMapHelper Records(Dead,Dead->ContainerPtrToValuePtr<void>(Battle));
+            for (AActor* Unit : Party)
+            {
+                if (!IsLegacyPlayer(Unit) || ReadObject(Unit,TEXT("battleController"))!=Controller ||
+                    ReadNumber(Unit,TEXT("currentHP"),0)<=0) continue;
+                const auto* Character=FindFProperty<FNameProperty>(Unit->GetClass(),TEXT("CharacterID"));
+                const FName ID=Character ? Character->GetPropertyValue_InContainer(Unit) : NAME_None;
+                if (!ID.IsNone()) Records.RemovePair(&ID);
+            }
+        }
+
+        UFunction* Died=Battle->FindFunction(TEXT("OnPlayerUnitDiedHandler"));
+        auto* Arg=Died ? FindFProperty<FObjectPropertyBase>(Died,TEXT("unit")) : nullptr;
+        if (!Arg || Died->NumParms!=1) return;
+        // Iterate a snapshot. The existing handler removes the unit from both
+        // combat arrays and records its ID and transform in DeadCharactersByID.
+        for (AActor* Unit : Party)
+        {
+            if (!IsLegacyPlayer(Unit) || !Unit->IsA(Arg->PropertyClass) ||
+                ReadObject(Unit,TEXT("battleController"))!=Controller ||
+                ReadNumber(Unit,TEXT("maxHP"),0)<=0 || ReadNumber(Unit,TEXT("currentHP"),1)>0 ||
+                !ActorList(Battle,TEXT("playerUnits")).Contains(Unit)) continue;
+            FStructOnScope Params(Died);
+            Arg->SetObjectPropertyValue_InContainer(Params.GetStructMemory(),Unit);
+            Battle->ProcessEvent(Died,Params.GetStructMemory());
+        }
+    }
+
+    // Reviving a character spawns a new actor. Unlike a reserve swap, this
+    // path can skip the Blueprint that binds the battle's death handler.
+    void BindRevivedPlayer(AActor* Controller,AActor* Unit)
+    {
+        UObject* Battle=ReadObject(Controller,TEXT("currentBattle"));
+        if (!IsValid(Battle) || ReadObject(Unit,TEXT("battleController"))!=Controller ||
+            !ActorList(Battle,TEXT("playerUnits")).Contains(Unit)) return;
+        const auto* Event=FindFProperty<FMulticastInlineDelegateProperty>(Unit->GetClass(),TEXT("OnUnitDied"));
+        static const FName Handler(TEXT("OnPlayerUnitDiedHandler"));
+        auto* Died=Battle->FindFunction(Handler);
+        if (!Event || !Event->SignatureFunction || !Died || !Died->IsSignatureCompatibleWith(Event->SignatureFunction)) return;
+        FScriptDelegate Binding;
+        Binding.BindUFunction(Battle,Handler);
+        Event->ContainerPtrToValuePtr<FMulticastScriptDelegate>(Unit)->AddUnique(Binding);
     }
 
     bool TryResolveProfiledEnemyAmp(const FReditusATBAction& Action, int32& Amount)
@@ -617,33 +680,33 @@ AActor* UReditusATBComponent::ResolveActor(int32 UnitID) const
     for (const auto& Pair : UnitIDs) if (Pair.Value==UnitID) return Pair.Key;
     return nullptr;
 }
-void UReditusATBComponent::RegisterCaveUnit(AActor* Unit)
+void UReditusATBComponent::InitializeEnemyAffinities(AActor* Unit)
 {
-    if (ReditusBandit::IsMacy(Unit))
-    {
-        // Pre-migration enemies have a zero exhaustion cap. Their max stamina
-        // is separate from the AMP meter and must not be spent as AMP.
-        if (auto* Cap=ReditusStorm::Int(Unit,TEXT("MaxExhaustionPoints")))
-            if (*Cap<=0) *Cap=3;
-        return;
-    }
-    if (!ReditusBandit::IsHound(Unit)) return;
-    HoundTurns=0;
-    auto* Table=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
-    const auto* Row=Table ? Table->FindRow<FReditusEnemyDefinition>(TEXT("Cerebus"),TEXT("Cave encounter")) : nullptr;
-    if (!Row) return;
-    auto* Phases=Unit->FindComponentByClass<UReditusEnemyPhaseComponent>();
-    if (!Phases)
-    {
-        Phases=NewObject<UReditusEnemyPhaseComponent>(Unit);
-        Unit->AddInstanceComponent(Phases);
-        Phases->RegisterComponent();
-    }
-    Phases->InitializeFromEnemyDefinition(*Row);
     auto* Field=FindFProperty<FMapProperty>(Unit->GetClass(),TEXT("Element Affinity"));
+    if (!Field) return;
+    auto* Phases=Unit->FindComponentByClass<UReditusEnemyPhaseComponent>();
+    // A returning combatant must keep any phase change it already earned.
+    if (Phases && Phases->CurrentPhaseIndex!=INDEX_NONE) return;
+    const auto* Row=ReditusEnemyRows::FindForActor(Unit);
+    if (!Row) return;
+    if (ReditusBandit::IsHound(Unit))
+    {
+        HoundTurns=0;
+        if (!Phases)
+        {
+            Phases=NewObject<UReditusEnemyPhaseComponent>(Unit);
+            Unit->AddInstanceComponent(Phases);
+            Phases->RegisterComponent();
+        }
+        Phases->InitializeFromEnemyDefinition(*Row);
+    }
+    // Damage and Analyze both read the live Blueprint map. An empty row leaves
+    // class defaults alone. A populated row replaces stale entries in full.
+    if (Row->ElementAffinity.Num()==0) return;
     auto* Map=FindFProperty<FMapProperty>(FReditusEnemyDefinition::StaticStruct(),TEXT("ElementAffinity"));
-    if (Field && Field->SameType(Map))
-        Field->CopyCompleteValue(Field->ContainerPtrToValuePtr<void>(Unit),&Row->ElementAffinity);
+    if (!Map || !Field->SameType(Map)) return;
+    Field->CopyCompleteValue(Field->ContainerPtrToValuePtr<void>(Unit),&Row->ElementAffinity);
+    if (Phases) Phases->CurrentElementAffinity=Row->ElementAffinity;
 }
 
 void UReditusATBComponent::ChooseCaveAction(FReditusATBAction& Action) const
@@ -658,7 +721,8 @@ void UReditusATBComponent::ChooseCaveAction(FReditusATBAction& Action) const
     {
         // The player tech signals OnOverdriveUsed. Its enemy counterpart
         // delivers the same two hits and signals OnSkillUsed to the ATB lane.
-        if (ReadBool(Unit,TEXT("CanEnterOverdrive")) && ReadBool(Unit,TEXT("OverdriveEntered")))
+        if (ReadBool(Unit,TEXT("CanEnterOverdrive")) && ReadBool(Unit,TEXT("OverdriveEntered")) &&
+            ReadNumber(Unit,TEXT("TotalAmpPoints"),0)>0)
             ReditusBandit::ForceSkill(Action,TEXT("MacyOverdrive"));
         return;
     }
@@ -685,14 +749,23 @@ bool UReditusATBComponent::RegisterUnit(AActor* Unit,float FallbackSpeed)
     const double UnitSpeed=bReadLiveSpeed ? ReadNumber(Unit,SpeedProperty,FallbackSpeed) : FallbackSpeed;
     if (!Scheduler->Add(Identity,UnitSpeed,Tuning.InitialGauge)) return false;
     UnitIDs.Add(Unit,Identity);
-    if (bRunning && !IsLegacyPlayer(Unit))
+    if (!IsLegacyPlayer(Unit))
     {
-        UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
-        ReditusHackTargeting::PrepareRecruit(Unit);
+        if (bRunning)
+        {
+            UReditusDifficultyRules::FinalizeEnemyDefense(Unit);
+            ReditusHackTargeting::PrepareRecruit(Unit);
+        }
+        if (ReditusBandit::IsMacy(Unit))
+        {
+            if (auto* Cap=ReditusStorm::Int(Unit,TEXT("MaxExhaustionPoints")))
+                if (*Cap<=0) *Cap=3;
+        }
+        InitializeEnemyAffinities(Unit);
     }
-    RegisterCaveUnit(Unit);
-    if (IsLegacyPlayer(Unit))
+    else
     {
+        if (bRunning) BindRevivedPlayer(GetOwner(),Unit);
         InitializeMissingPlayerStaminaCap(Unit);
         auto* Health=Unit->FindComponentByClass<UReditusRollingHPComponent>();
         if (!Health)
@@ -765,6 +838,7 @@ bool UReditusATBComponent::StartATB()
             UReditusDifficultyRules::FinalizeEnemyDefense(Pair.Key);
             ReditusHackTargeting::PrepareRecruit(Pair.Key);
         }
+    if (bRemoveUnitsWithZeroHP) RegisterOpeningKnockouts(GetOwner());
     bRunning=true; PulseElapsed=0.0;
     ReditusStorm::Begin(*this);
     if (auto* Presentation=GetOwner()->FindComponentByClass<UReditusAmpPresentationComponent>()) Presentation->ResetActionCameraHistory();
@@ -1271,8 +1345,7 @@ bool UReditusATBComponent::RevalidateActionTargets(FReditusATBAction& Action) co
             if (!Target) return false;
             Action.Targets={Target};
         }
-        // MP can change after queuing. Fall back to an ordinary attack before
-        // Blueprint execution spends anything; never overdraw the unit's MP.
+        // Recheck equipment and MP before dispatching the queued Blueprint.
         if (Action.Kind==EReditusATBActionKind::Skill &&
             !ResolveAffordableConfusionSkill(Action.Unit,Action.ActionID,Action.LegacyClass))
         {
@@ -1391,7 +1464,7 @@ bool UReditusATBComponent::SubmitReadyAction(const FReditusATBAction& Request,in
     {
         bProfiledEnemy=true;
         CommittedAmp=ReditusBandit::Amp(int32(ReadNumber(Action.Unit,TEXT("TotalAmpPoints"),0)),
-            ReadBool(Action.Unit,TEXT("Easy Difficulty ")));
+            ReadBool(Action.Unit,TEXT("Easy Difficulty ")),Action.ActionID);
     }
     const float Preparation=PreparationOverride>=0.f ? PreparationOverride : GetPreparationTime(Action);
     const int32 Token=Scheduler->Submit(*Identity,Preparation);

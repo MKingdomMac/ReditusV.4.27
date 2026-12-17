@@ -1,4 +1,5 @@
 #include "ReditusTechMasteryLibrary.h"
+#include "Engine/Texture2D.h"
 #include "ReditusTechMasteryRules.h"
 #include "ReditusVictoryPresentation.h"
 #include "Blueprint/UserWidget.h"
@@ -452,6 +453,42 @@ namespace ReditusTechMasteryRuntime
         return Cast<AActor>(ObjectField(Unit, TEXT("Player Unit Base")));
     }
 
+    // DemoDialogueWidget.Get_core_gift only reads its local string arrays. Never open a second
+    // dialogue widget or touch the negotiation target while the victory screen owns input.
+    FString PickCoreLine(const TArray<FString>& Lines)
+    {
+        TArray<FString> Choices;
+        for (const FString& Line : Lines)
+        {
+            FString Trimmed = Line.TrimStartAndEnd();
+            if (!Trimmed.IsEmpty()) Choices.Add(MoveTemp(Trimmed));
+        }
+        if (Choices.Num() == 0) return {};
+        return Choices[Choices.Num() == 1 ? 0 : FMath::RandHelper(Choices.Num())];
+    }
+
+    FText GiftMessage(FName RobotID)
+    {
+        auto* Dialogue = LoadClass<UUserWidget>(nullptr, TEXT("/DialoguePlugin/UI/DemoDialogueWidget.DemoDialogueWidget_C"));
+        auto* Function = Dialogue ? Dialogue->FindFunctionByName(TEXT("Get_core_gift")) : nullptr;
+        auto* Input = Function ? FindFProperty<FNameProperty>(Function, TEXT("RobotID")) : nullptr;
+        auto* Output = Function ? FindFProperty<FArrayProperty>(Function, TEXT("Lines")) : nullptr;
+        if (Input && Output && CastField<FStrProperty>(Output->Inner) && Output->HasAnyPropertyFlags(CPF_OutParm))
+        {
+            for (const FName Key : { RobotID, FName() })
+            {
+                FStructOnScope Call(Function);
+                auto* Args = Call.GetStructMemory();
+                Input->SetPropertyValue_InContainer(Args, Key);
+                Dialogue->GetDefaultObject()->ProcessEvent(Function, Args);
+                const auto& Options = *Output->ContainerPtrToValuePtr<TArray<FString>>(Args);
+                const FString Line = PickCoreLine(Options);
+                if (!Line.IsEmpty()) return FText::FromString(Line);
+            }
+        }
+        return NSLOCTEXT("ReditusVictory", "RobotCoreGiftFallback", "Hey, it's been great working with you. Here, take this.");
+    }
+
     void RevealBattleResults(UUserWidget* Widget, UWidget* Panel, AActor* Controller, AActor* Battle,
         TSharedPtr<FReditusResultsPresentation>& Active)
     {
@@ -486,6 +523,28 @@ void UReditusTechMasteryLibrary::IncludeEnemyMasteryReward(AActor* Battle, AActo
     if (!Encounter.bAwarded)
     {
         Encounter.Reward = ReditusTechMasteryRules::IncludeEnemyReward(Encounter.Reward, ResolveMasteryReward(Enemy, bTableEnemy));
+    }
+}
+
+void UReditusTechMasteryLibrary::RecordCoreGift(AActor* Battle, FName RobotID)
+{
+    using namespace ReditusTechMasteryRuntime;
+    auto* System = Subsystem(Battle);
+    if (!System) return;
+    const FRow Member = FindRow(PartyTablePath, RobotID);
+    auto& Speaker = System->Encounters.FindOrAdd(Battle).CoreSpeakers.AddDefaulted_GetRef();
+    Speaker.Name = DisplayName(Member, RobotID);
+    Speaker.Message = GiftMessage(RobotID);
+    if (!Member.Data) return;
+    for (FName Image : { FName(TEXT("BigImage")), FName(TEXT("BattleImage")) })
+    {
+        const auto* Field = FindMasteryProperty<FStructProperty>(Member.Type, Image);
+        if (!Field) continue;
+        const auto* Texture = FindMasteryProperty<FObjectPropertyBase>(Field->Struct, TEXT("thumbnail"));
+        if (!Texture) continue;
+        const void* ImageData = Field->ContainerPtrToValuePtr<void>(Member.Data);
+        Speaker.Portrait = Cast<UTexture2D>(Texture->GetObjectPropertyValue_InContainer(ImageData));
+        if (Speaker.Portrait.IsValid()) break;
     }
 }
 
@@ -793,6 +852,20 @@ void UReditusTechMasteryLibrary::UpdateOverdriveDescription(UObject* Menu, FName
     }
 }
 
+bool UReditusTechMasteryLibrary::HasCoreDialogue(UObject* VictoryWidget)
+{
+    auto* Widget = Cast<UUserWidget>(VictoryWidget);
+    return Widget && Widget->WidgetTree && Widget->WidgetTree->FindWidget(TEXT("ReditusCoreSpeaker")) != nullptr;
+}
+
+bool UReditusTechMasteryLibrary::AdvanceCoreDialogue(UObject* VictoryWidget)
+{
+    auto* Widget = Cast<UUserWidget>(VictoryWidget);
+    auto* System = Widget ? ReditusTechMasteryRuntime::Subsystem(Widget) : nullptr;
+    auto* Encounter = System ? System->Encounters.Find(System->LastVictory) : nullptr;
+    return Encounter && ReditusVictoryPresentation::AdvanceCoreDialogue(Widget, *Encounter);
+}
+
 void UReditusTechMasteryLibrary::PresentVictory(UObject* VictoryWidget)
 {
     using namespace ReditusTechMasteryRuntime;
@@ -870,3 +943,49 @@ void UReditusTechMasteryLibrary::ReleaseBattleIntro(AActor* BattleController)
         if (auto* Actor = Unit.Get()) Actor->SetActorHiddenInGame(false);
     }
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "UObject/Script.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusCoreDialogueTest, "Reditus.Battle.Rewards.CoreDialogue",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusCoreDialogueTest::RunTest(const FString& Parameters)
+{
+    using namespace ReditusTechMasteryRuntime;
+    TestTrue(TEXT("Blank entries fall back"), PickCoreLine({TEXT(""), TEXT("   ")}).IsEmpty());
+    TestEqual(TEXT("Valid custom line takes priority"), PickCoreLine({TEXT(" "), TEXT("  Take this. ")}),
+        FString(TEXT("Take this.")));
+
+    auto* Dialogue = LoadClass<UUserWidget>(nullptr, TEXT("/DialoguePlugin/UI/DemoDialogueWidget.DemoDialogueWidget_C"));
+    auto* Fn = Dialogue ? Dialogue->FindFunctionByName(TEXT("Get_core_gift")) : nullptr;
+    auto* ID = Fn ? FindFProperty<FNameProperty>(Fn, TEXT("RobotID")) : nullptr;
+    auto* Lines = Fn ? FindFProperty<FArrayProperty>(Fn, TEXT("Lines")) : nullptr;
+    if (!TestTrue(TEXT("Demo dialogue provides core gift lines"), ID && Lines &&
+        Lines->HasAnyPropertyFlags(CPF_OutParm) && CastField<FStrProperty>(Lines->Inner))) return false;
+
+    FEditorScriptExecutionGuard Guard;
+    auto Choices = [&](FName Robot)
+    {
+        FStructOnScope Call(Fn);
+        ID->SetPropertyValue_InContainer(Call.GetStructMemory(), Robot);
+        Dialogue->GetDefaultObject()->ProcessEvent(Fn, Call.GetStructMemory());
+        auto Values = *Lines->ContainerPtrToValuePtr<TArray<FString>>(Call.GetStructMemory());
+        for (FString& Value : Values) Value.TrimStartAndEndInline();
+        Values.Remove(FString());
+        return Values;
+    };
+    const auto Defaults = Choices(NAME_None);
+    for (FName Robot : {FName(TEXT("BucketOfBolts")), FName(TEXT("Desmodus")), FName(TEXT("HackedHarrier")),
+        FName(TEXT("HeremusHarrier")), FName(TEXT("HeremusRover"))})
+    {
+        auto Available = Choices(Robot);
+        if (!Available.Num()) Available = Defaults;
+        const FString Actual = GiftMessage(Robot).ToString();
+        TestTrue(Robot.ToString() + TEXT(" uses its own lines or the fallback"),
+            !Actual.IsEmpty() && (!Available.Num() || Available.Contains(Actual)));
+    }
+    return true;
+}
+#endif

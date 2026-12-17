@@ -116,6 +116,19 @@ bool FReditusATBConfusionTest::RunTest(const FString& Parameters)
     FReditusATBAction Again;
     Clock->GetPendingAction(Subject,Again);
     TestEqual(TEXT("Following ticks do not duplicate actions"),Again.ActionToken,Automatic.ActionToken);
+    // Howl can select Salt Shot without ever opening the equipment-aware HUD.
+    auto* Animation=FindFProperty<FByteProperty>(Subject->GetClass(),TEXT("AttackAnimation"));
+    if (!TestTrue(TEXT("Salt Shot eligibility fields"),Animation && Flag(Subject,TEXT("IsRangedUnit"),true))) return false;
+    Animation->SetPropertyValue_InContainer(Subject,0);
+    FReditusATBAction Salt=Automatic;
+    Salt.ActionID=TEXT("SaltBulletSkill");
+    Salt.LegacyClass=nullptr;
+    TestTrue(TEXT("Confusion permits Salt Shot with a rifle"),Clock->RevalidateActionTargets(Salt) &&
+        Salt.Kind==EReditusATBActionKind::Skill && Salt.LegacyClass!=nullptr);
+    Flag(Subject,TEXT("IsRangedUnit"),false);
+    TestTrue(TEXT("Without a rifle Confusion uses an attack before Blueprint dispatch"),Clock->RevalidateActionTargets(Salt) &&
+        Salt.Kind==EReditusATBActionKind::Attack && Salt.ActionID.IsNone() && !Salt.LegacyClass);
+    TestEqual(TEXT("Fallback preserves MP"),FindFProperty<FIntProperty>(Subject->GetClass(),TEXT("currentMP"))->GetPropertyValue_InContainer(Subject),20);
     Number(Subject,TEXT("currentMP"),0);
     TestTrue(TEXT("Pending automatic target revalidates"),Clock->RevalidateActionTargets(Automatic));
     TestTrue(TEXT("Lost MP falls back to ordinary attack"),Automatic.Kind==EReditusATBActionKind::Attack && Automatic.ActionID.IsNone() && !Automatic.LegacyClass);

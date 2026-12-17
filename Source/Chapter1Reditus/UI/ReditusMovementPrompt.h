@@ -14,6 +14,7 @@ struct FReditusFieldLesson;
 struct FReditusCaveProgress;
 class IInputProcessor;
 class UActorComponent;
+class UPrimitiveComponent;
 class UBorder;
 class UCanvasPanelSlot;
 class UFont;
@@ -205,6 +206,7 @@ private:
     TWeakObjectPtr<UInputComponent> BoundFieldInput;
     TSharedPtr<FReditusFieldLesson> FieldLesson;
     TSharedPtr<FReditusCaveProgress> CaveProgress;
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> DeferredTravelOverlaps;
     TWeakObjectPtr<APawn> MarkedLeader;
     TArray<FName> LeaderCycle;
     bool bPendingLeaderSwitch = false;

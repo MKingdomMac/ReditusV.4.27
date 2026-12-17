@@ -16,20 +16,22 @@ UTexture2D* UMapQuestMarkerStyle::Icon(bool MainQuest)
 {
     auto& Custom = MainQuest ? MainExclamationIcon : SideQuestionIcon;
     if (!Custom.IsNull()) if (auto* Loaded = Custom.LoadSynchronous()) return Loaded;
-    auto*& Generated = MainQuest ? GeneratedMain : GeneratedSide;
-    if (Generated) return Generated;
+    auto& Cached = MainQuest ? GeneratedMain : GeneratedSide;
+    if (auto* Existing = Cached.Get()) return Existing;
     using namespace MapQuestMarkerPolicy;
-    Generated = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
+    auto* Generated = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
     if (!Generated || !Generated->PlatformData || Generated->PlatformData->Mips.Num() == 0) return nullptr;
     const auto Raster = MapQuestMarkerPolicy::Raster(MainQuest);
     auto& Mip = Generated->PlatformData->Mips[0];
-    auto* Data = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+    auto* Data = reinterpret_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
     for (int32 I = 0; I < Width * Height; ++I)
         Data[I] = Raster[unsigned(I)] == 2 ? FColor::White
             : Raster[unsigned(I)] == 1 ? FColor(12, 16, 24, 255) : FColor(0, 0, 0, 0);
     Mip.BulkData.Unlock();
     Generated->SRGB = true; Generated->Filter = TF_Nearest;
-    Generated->UpdateResource(); return Generated;
+    Generated->UpdateResource();
+    Cached = Generated;
+    return Generated;
 }
 
 void UMapQuestHeadWidget::SetQuestType(bool MainQuest)

@@ -1,5 +1,8 @@
 #include "ReditusEnemyRows.h"
 #include "ReditusEnemyCombatAIComponent.h"
+#include "../ReditusDataLibrary.h"
+#include "GameFramework/Actor.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
@@ -25,6 +28,18 @@ namespace
 FString ReditusEnemyRows::CatalogPath(const TCHAR* Catalog)
 {
     return FString::Printf(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/%s.%s"), Catalog, Catalog);
+}
+
+const FReditusEnemyDefinition* ReditusEnemyRows::FindForActor(const AActor* Enemy)
+{
+    if (!IsValid(Enemy)) return nullptr;
+    auto* Table=LoadObject<UDataTable>(nullptr,*CatalogPath(TEXT("DT_Enemies")));
+    if (!Table) return nullptr;
+    const auto* ID=FindFProperty<FNameProperty>(Enemy->GetClass(),TEXT("EnemyID"));
+    FName RowName=ID ? ID->GetPropertyValue_InContainer(Enemy) : NAME_None;
+    if (RowName.IsNone() && !UReditusDataLibrary::FindEnemyIDForLegacyClass(Table,Enemy->GetClass(),RowName))
+        return nullptr;
+    return Table->FindRow<FReditusEnemyDefinition>(RowName,TEXT("Enemy registration"),false);
 }
 
 FName ReditusEnemyRows::ResolveName(const FDataTableRowHandle& Handle, const TCHAR* Catalog, FName LegacyName)

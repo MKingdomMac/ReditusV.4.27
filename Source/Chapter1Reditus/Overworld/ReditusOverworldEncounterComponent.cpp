@@ -18,7 +18,7 @@
 
 namespace
 {
-    bool Flag(const UObject* Object,FName Name)
+    bool ReadEncounterFlag(const UObject* Object,FName Name)
     { const auto* P=IsValid(Object) ? FindFProperty<FBoolProperty>(Object->GetClass(),Name) : nullptr; return P && P->GetPropertyValue_InContainer(Object); }
     void SetFlag(UObject* Object,FName Name,bool Value)
     { if (auto* P=IsValid(Object) ? FindFProperty<FBoolProperty>(Object->GetClass(),Name) : nullptr) P->SetPropertyValue_InContainer(Object,Value); }
@@ -181,7 +181,7 @@ void UReditusOverworldEncounterComponent::ReleaseSight()
     if (auto* Perception=HeldSight.Get())
     {
         // Cloak owns sight until its own release event.
-        if (!Flag(Perception->GetOwner(),TEXT("PlayerIsCloaked")))
+        if (!ReadEncounterFlag(Perception->GetOwner(),TEXT("PlayerIsCloaked")))
             Perception->SetSenseEnabled(UAISense_Sight::StaticClass(),true);
     }
     HeldSight.Reset();
@@ -216,8 +216,8 @@ void UReditusOverworldEncounterComponent::UpdateClosingRun(APawn* Player)
     const auto SightID=UAISense::GetSenseID<UAISense_Sight>();
     const auto* Seen=Perception ? Perception->GetActorInfo(*Player) : nullptr;
     const auto* Board=AI ? AI->GetBlackboardComponent() : nullptr;
-    if (!Perception || !SightID.IsValid() || Flag(AI,TEXT("PlayerIsCloaked")) || Flag(AI,TEXT("IsSeen"))
-        || Flag(AI,TEXT("ShouldNotBeSeen")) || (Seen && Seen->IsSenseActive(SightID))
+    if (!Perception || !SightID.IsValid() || ReadEncounterFlag(AI,TEXT("PlayerIsCloaked")) || ReadEncounterFlag(AI,TEXT("IsSeen"))
+        || ReadEncounterFlag(AI,TEXT("ShouldNotBeSeen")) || (Seen && Seen->IsSenseActive(SightID))
         || (Board && Board->GetBlackboardAsset() && Board->GetValueAsBool(TEXT("CanSeePlayer"))))
     {
         ReleaseSight();
@@ -272,7 +272,7 @@ bool UReditusOverworldEncounterComponent::IsRearAmbush(AActor* Player) const
 bool UReditusOverworldEncounterComponent::CanStartEncounter(AActor* Player) const
 {
     auto* Controller=UGameplayStatics::GetPlayerController(this,0);
-    if (!Controller || Controller->GetPawn()!=Player || Flag(Controller,TEXT("isInputBlocked")) || Flag(GetOwner(),TEXT("isStartingBattle"))) return false;
+    if (!Controller || Controller->GetPawn()!=Player || ReadEncounterFlag(Controller,TEXT("isInputBlocked")) || ReadEncounterFlag(GetOwner(),TEXT("isStartingBattle"))) return false;
     const auto* State=FindFProperty<FByteProperty>(Controller->GetClass(),TEXT("gameState"));
     // E_GameState's authored Explore entry is NewEnumerator0 (do not rely on its display text).
     return State && State->Enum && State->GetPropertyValue_InContainer(Controller)==State->Enum->GetValueByNameString(TEXT("NewEnumerator0"));
@@ -290,7 +290,7 @@ bool UReditusOverworldEncounterComponent::TryStartRearAmbush()
     FStructOnScope Args(Entry);
     GetOwner()->ProcessEvent(Entry,Args.GetStructMemory());
     // An unavailable battle definition can refuse entry without permanently silencing this enemy.
-    EncounterRequested=Flag(GetOwner(),TEXT("isStartingBattle"));
+    EncounterRequested=ReadEncounterFlag(GetOwner(),TEXT("isStartingBattle"));
     return EncounterRequested;
 }
 

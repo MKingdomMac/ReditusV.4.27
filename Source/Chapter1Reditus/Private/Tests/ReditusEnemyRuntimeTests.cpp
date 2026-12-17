@@ -94,6 +94,52 @@ bool FReditusEnemyExperienceTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEnemyRewardParityTest,"Reditus.Enemies.Runtime.RewardParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FReditusEnemyRewardParityTest::RunTest(const FString& Parameters)
+{
+    const auto* Table = LoadObject<UDataTable>(nullptr, *ReditusEnemyRows::CatalogPath(TEXT("DT_Enemies")));
+    if (!TestTrue(TEXT("Enemy reward catalog"), Table && Table->GetRowStruct() == FReditusEnemyDefinition::StaticStruct()))
+        return false;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Reward test world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    int32 Checked = 0;
+    for (FName ID : Table->GetRowNames())
+    {
+        const auto* Row = Table->FindRow<FReditusEnemyDefinition>(ID, TEXT("XP parity"));
+        if (!Row || !Row->LegacyEnemyActorClass.IsValid()) continue;
+        const FString Label = ID.ToString();
+        auto* Class = Row->LegacyEnemyActorClass.TryLoadClass<AActor>();
+        if (!TestNotNull(Label + TEXT(" class"), Class)) continue;
+        auto* Unit = World->SpawnActor<AActor>(Class, FTransform::Identity, Params);
+        const auto* Easy = FindFProperty<FBoolProperty>(Class, TEXT("Easy Difficulty "));
+        const auto* Fixed = FindFProperty<FBoolProperty>(Class, TEXT("OnlyNormalDifficulty"));
+        const auto* XP = FindFProperty<FIntProperty>(Class, TEXT("expReward"));
+        const auto* Level = FindFProperty<FIntProperty>(Class, TEXT("level"));
+        if (!TestTrue(Label + TEXT(" fields"), Unit && Easy && Fixed && XP && Level)) continue;
+        const int32 Base = XP->GetPropertyValue_InContainer(Unit);
+        TestEqual(Label + TEXT(" table and class XP match"), Base, Row->ExpReward);
+        TestEqual(Label + TEXT(" difficulty exemption"), Fixed->GetPropertyValue_InContainer(Unit), Row->bIgnoreDifficultyScaling);
+        for (int32 EnemyLevel : {1, 3, 6, 10, 99})
+        {
+            Level->SetPropertyValue_InContainer(Unit, EnemyLevel);
+            Easy->SetPropertyValue_InContainer(Unit, true);
+            const int32 Expected = UReditusEnemyRuntimeLibrary::CalculateLevelExperience(Base, EnemyLevel);
+            TestEqual(Label + TEXT(" Easy"), UReditusEnemyRuntimeLibrary::GetEnemyExperience(Unit), Expected);
+            Easy->SetPropertyValue_InContainer(Unit, false);
+            TestEqual(Label + TEXT(" Hard"), UReditusEnemyRuntimeLibrary::GetEnemyExperience(Unit), Expected);
+        }
+        TestEqual(Label + TEXT(" repeated reads preserve the base reward"), XP->GetPropertyValue_InContainer(Unit), Base);
+        ++Checked;
+    }
+    AddInfo(FString::Printf(TEXT("Verified %d enemy reward pairs on both difficulties at levels 1, 3, 6, 10 and 99."), Checked));
+    return TestTrue(TEXT("Checked mapped enemy classes"), Checked > 0);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEasyEnemyTest,"Reditus.Enemies.Runtime.EasyDefense",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FReditusEasyEnemyTest::RunTest(const FString&)

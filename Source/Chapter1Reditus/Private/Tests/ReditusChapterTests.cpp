@@ -5,11 +5,14 @@
 #include "../../Overworld/ReditusChapterEnd.h"
 #include "../../Overworld/ReditusHeremusReadthrough.h"
 #include "../../ReditusEnemyPhaseComponent.h"
+#include "../../Data/ReditusEnemyDefinition.h"
+#include "../../Data/ReditusEnemyRows.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/DataTable.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "UObject/Script.h"
 #include "UObject/UnrealType.h"
 
 #if WITH_EDITOR
@@ -147,6 +150,48 @@ bool FReditusWaypointTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusClassAffinityTest,"Reditus.Chapter.EnemyClassAffinities",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+bool FReditusClassAffinityTest::RunTest(const FString&)
+{
+    auto* Table=LoadObject<UDataTable>(nullptr,*ReditusEnemyRows::CatalogPath(TEXT("DT_Enemies")));
+    auto* Native=FindFProperty<FMapProperty>(FReditusEnemyDefinition::StaticStruct(),TEXT("ElementAffinity"));
+    if (!TestTrue(TEXT("Enemy catalog and native affinity map"),Table && Native)) return false;
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+    auto* Clock=NewObject<UReditusATBComponent>(World->SpawnActor<AActor>());
+    Clock->bReadLiveSpeed=false;
+    ON_SCOPE_EXIT {Clock->StopATB();};
+    int32 Checked=0;
+    for (const FName ID : Table->GetRowNames())
+    {
+        const auto* Row=Table->FindRow<FReditusEnemyDefinition>(ID,TEXT("EnemyClassAffinities"));
+        if (!Row || Row->LegacyEnemyActorClass.IsNull() || !Row->ElementAffinity.Num()) continue;
+        const FString Name=ID.ToString();
+        UClass* Class=Row->LegacyEnemyActorClass.TryLoadClass<AActor>();
+        if (!TestNotNull(*Name,Class)) continue;
+        FActorSpawnParameters Spawn;
+        Spawn.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        auto* Unit=World->SpawnActor<AActor>(Class,FTransform::Identity,Spawn);
+        auto* Map=FindFProperty<FMapProperty>(Class,TEXT("Element Affinity"));
+        auto* HP=FindFProperty<FIntProperty>(Class,TEXT("currentHP"));
+        if (!TestTrue(*Name,Unit && HP && Map && Native->SameType(Map))) continue;
+        HP->SetPropertyValue_InContainer(Unit,100);
+        // Force a class-only spawn with no inherited defaults to mask a missed copy.
+        if (auto* Key=FindFProperty<FNameProperty>(Class,TEXT("EnemyID"))) Key->SetPropertyValue_InContainer(Unit,NAME_None);
+        void* Live=Map->ContainerPtrToValuePtr<void>(Unit);
+        FScriptMapHelper(Map,Live).EmptyValues();
+        if (!TestTrue(*Name,Clock->RegisterUnit(Unit,20.f))) continue;
+        TestTrue(*(Name+TEXT(" uses all table affinities")),Native->Identical(Live,&Row->ElementAffinity,PPF_None));
+        TestEqual(*(Name+TEXT(" HP untouched")),HP->GetPropertyValue_InContainer(Unit),100);
+        Clock->UnregisterUnit(Unit);
+        ++Checked;
+    }
+    AddInfo(FString::Printf(TEXT("Checked %d class-only spawns with populated affinity maps"),Checked));
+    return TestTrue(TEXT("Tested class spawns"),Checked>0) && !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusCaveTest,"Reditus.Chapter.CaveWaves",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
 bool FReditusCaveTest::RunTest(const FString&)
@@ -182,6 +227,7 @@ bool FReditusCaveTest::RunTest(const FString&)
     TestEqual(TEXT("Three guards only"),Clock->UnitIDs.Num(),3);
     for(auto* Guard:Guards)Clock->UnregisterUnit(Guard);
     TestEqual(TEXT("First roster clears"),Clock->UnitIDs.Num(),0);
+    Clock->Tuning.InitialGauge=1.f;
     auto* Macy=Spawn("BP_MacyEnemyUnit");
     auto* Hound=Spawn("BP_Cerebus");
     if (!Macy||!Hound)return false;
@@ -191,6 +237,13 @@ bool FReditusCaveTest::RunTest(const FString&)
     if(!TestTrue(TEXT("Phase observer installed"),Phase&&Stagger))return false;
     using Elem=EReditusElementAffinity;
     using Response=EReditusElementResponse;
+    auto* Enemies=LoadObject<UDataTable>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_Enemies.DT_Enemies"));
+    const auto* MacyRow=Enemies ? Enemies->FindRow<FReditusEnemyDefinition>(TEXT("MacyEnemyUnit"),TEXT("CaveWaves")) : nullptr;
+    auto* Affinities=FindFProperty<FMapProperty>(Macy->GetClass(),TEXT("Element Affinity"));
+    auto* RowMap=FindFProperty<FMapProperty>(FReditusEnemyDefinition::StaticStruct(),TEXT("ElementAffinity"));
+    TestTrue(TEXT("Class-spawned Macy has the table affinities used for damage and Analyze"),
+        MacyRow && Affinities && RowMap && Affinities->SameType(RowMap) &&
+        RowMap->Identical(Affinities->ContainerPtrToValuePtr<void>(Macy),&MacyRow->ElementAffinity,PPF_None));
     auto Has=[&](Elem E,Response R){auto* V=Phase->CurrentElementAffinity.Find(E);return V&&*V==R;};
     TestTrue(TEXT("Fire and Wind opening"),Has(Elem::Fire,Response::Weak)&&Has(Elem::Wind,Response::Weak)&&Has(Elem::Water,Response::Normal));
     Stagger->SetPropertyValue_InContainer(Hound,true);
@@ -204,6 +257,10 @@ bool FReditusCaveTest::RunTest(const FString&)
     auto* Map=FindFProperty<FMapProperty>(Hound->GetClass(),TEXT("Element Affinity"));
     auto* Native=FindFProperty<FMapProperty>(Phase->GetClass(),TEXT("CurrentElementAffinity"));
     TestTrue(TEXT("Actor receives phase affinities"),Map&&Native&&Map->SameType(Native)&&Map->Identical(Map->ContainerPtrToValuePtr<void>(Hound),&Phase->CurrentElementAffinity,PPF_None));
+    Clock->UnregisterUnit(Hound);
+    TestTrue(TEXT("Hound rejoins the action queue"),Clock->RegisterUnit(Hound,20.f));
+    TestTrue(TEXT("Re-registration keeps the Water phase"),Has(Elem::Water,Response::Weak) &&
+        Map && Native && Map->Identical(Map->ContainerPtrToValuePtr<void>(Hound),&Phase->CurrentElementAffinity,PPF_None));
     auto Action=[&](AActor* A){FReditusATBAction R; R.Unit=A; R.Kind=EReditusATBActionKind::Attack;R.Targets={Host};Clock->ChooseCaveAction(R);return R;};
     TestTrue(TEXT("No early Lick"),Action(Hound).Kind==EReditusATBActionKind::Attack);
     Clock->HoundTurns=2;
@@ -218,9 +275,65 @@ bool FReditusCaveTest::RunTest(const FString&)
     Set(TEXT("IsProtected"),false);
     Clock->HoundTurns=3;
     TestTrue(TEXT("Delayed Lick"),Action(Hound).ActionID=="Lick");
-    TestTrue(TEXT("Macy saves AMP"),ReditusBandit::Amp(2,false)==0&&ReditusBandit::Amp(3,false)==3);
+    TestTrue(TEXT("Macy saves ordinary AMP for three on Hard"),ReditusBandit::Amp(2,false,NAME_None)==0 &&
+        ReditusBandit::Amp(3,false,NAME_None)==3 && ReditusBandit::Amp(3,true,NAME_None)==0);
+    auto* Points=FindFProperty<FIntProperty>(Macy->GetClass(),TEXT("TotalAmpPoints"));
+    auto* Gauge=FindFProperty<FFloatProperty>(Macy->GetClass(),TEXT("CurrentOverDrivePoints"));
+    auto* Full=FindFProperty<FFloatProperty>(Macy->GetClass(),TEXT("MaxOverdrivePoints"));
+    if(!TestTrue(TEXT("Macy has an Overdrive gauge and AMP"),Points && Gauge && Full && Full->GetPropertyValue_InContainer(Macy)>0)) return false;
+    Points->SetPropertyValue_InContainer(Macy,0);
     Set(TEXT("OverdriveEntered"),true);
-    TestTrue(TEXT("Macy uses Crossbow Frenzy"),Action(Macy).ActionID=="MacyOverdrive");
+    TestTrue(TEXT("Keep Overdrive until an AMP point is available"),Action(Macy).ActionID!="MacyOverdrive");
+    Set(TEXT("OverdriveEntered"),false);
+
+    // Use real scheduler turns, without the level's camera or animation delegates.
+    FEditorScriptExecutionGuard AllowEvents;
+    Clock->HoundTurns=0;
+    Clock->bRunning=true;
+    auto Ready=[&](AActor* Actor){
+        Clock->Scheduler->Advance(10.,ReditusATBCore::Settings());
+        for(int32 Index=0;Index<2;++Index){
+            const auto Work=Clock->Scheduler->Poll();
+            if (Work.Kind==ReditusATBCore::WorkKind::None) break;
+            if (Work.Kind!=ReditusATBCore::WorkKind::CycleStart ||
+                !Clock->CompleteCycleStart(Clock->ResolveActor(Work.Unit),Work.Cycle,true)) return false;
+        }
+        return Clock->CanSubmitReadyAction(Actor);
+    };
+    auto RunTurn=[&](AActor* Actor,FName Expected,int32 Amp){
+        FReditusATBAction Request; Request.Unit=Actor; Request.Kind=EReditusATBActionKind::Attack; Request.Targets={Host};
+        int32 Token=INDEX_NONE;
+        if(!Clock->SubmitReadyAction(Request,Token,0.f))return false;
+        Clock->Scheduler->Advance(0.,ReditusATBCore::Settings());
+        const auto Work=Clock->Scheduler->Poll();
+        if(Work.Kind!=ReditusATBCore::WorkKind::Action || Work.Action!=Token)return false;
+        const auto& Pending=Clock->PendingActions[Token];
+        TestEqual(TEXT("Selected skill"),Pending.ActionID,Expected);
+        if(Expected==TEXT("Lick"))TestTrue(TEXT("Lick targets Macy alone"),Pending.Targets.Num()==1 && Pending.Targets[0]==Macy);
+        TestEqual(TEXT("AMP committed"),Pending.AmpCommitted,Amp);
+        const int32 Before=Points->GetPropertyValue_InContainer(Macy);
+        for(int32 i=0;i<5;++i) Clock->DispatchActionWhenReady(Token,1.);
+        TestTrue(TEXT("Action dispatched"),Pending.bExecutionDispatched);
+        TestEqual(TEXT("AMP charged once across callbacks"),Before-Points->GetPropertyValue_InContainer(Macy),Amp);
+        TestEqual(TEXT("AMP spent for damage"),Pending.ManagedEnemyAmpSpent,Amp);
+        return Clock->CompleteAction(Token) && Clock->CompleteCycleEnd(Actor,Work.Cycle);
+    };
+    for(int32 Turn=1;Turn<=7;++Turn){
+        Set(TEXT("IsProtected"),Turn>=4 && Turn<=6);
+        const FName Expected=(Turn==3 || Turn==7) ? FName(TEXT("Lick")) : NAME_None;
+        if(!TestTrue(*FString::Printf(TEXT("Cerebus action %d"),Turn),Ready(Hound) && RunTurn(Hound,Expected,0)))return false;
+    }
+    for(bool Easy : {false,true}){
+        if(!TestTrue(TEXT("Macy can act"),Ready(Macy)))return false;
+        Set(TEXT("Easy Difficulty "),Easy);
+        Set(TEXT("OverdriveEntered"),true);
+        Gauge->SetPropertyValue_InContainer(Macy,Full->GetPropertyValue_InContainer(Macy));
+        Points->SetPropertyValue_InContainer(Macy,Easy ? 1 : 3);
+        if(!TestTrue(TEXT("Crossbow Frenzy spends one AMP"),RunTurn(Macy,TEXT("MacyOverdrive"),1)))return false;
+        TestEqual(TEXT("Frenzy drains the full gauge"),Gauge->GetPropertyValue_InContainer(Macy),0.f);
+        TestTrue(TEXT("Frenzy does not repeat on an empty gauge"),Action(Macy).ActionID!="MacyOverdrive");
+    }
+    Clock->HoundTurns=2;
     Clock->UnregisterUnit(Macy);
     TestTrue(TEXT("No Lick after Macy leaves"),Action(Hound).ActionID!="Lick");
     Clock->UnregisterUnit(Hound);

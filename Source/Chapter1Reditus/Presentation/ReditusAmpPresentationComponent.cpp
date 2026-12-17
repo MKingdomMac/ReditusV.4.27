@@ -34,7 +34,7 @@ namespace
     { auto* P=IsValid(Owner) ? FindFProperty<FObjectPropertyBase>(Owner->GetClass(),Name) : nullptr; return P ? P->GetObjectPropertyValue_InContainer(Owner) : nullptr; }
     int32 Number(UObject* Owner,FName Name)
     { auto* P=IsValid(Owner) ? FindFProperty<FIntProperty>(Owner->GetClass(),Name) : nullptr; return P ? P->GetPropertyValue_InContainer(Owner) : 0; }
-    bool Flag(UObject* Owner,FName Name)
+    bool ReadAmpFlag(UObject* Owner,FName Name)
     { auto* P=IsValid(Owner) ? FindFProperty<FBoolProperty>(Owner->GetClass(),Name) : nullptr; return P && P->GetPropertyValue_InContainer(Owner); }
     bool EnemyUnit(AActor* Unit)
     { for (UClass* Class=Unit->GetClass(); Class; Class=Class->GetSuperClass()) if (Class->GetFName()==TEXT("BP_EnemyUnitBase_C")) return true; return false; }
@@ -177,12 +177,12 @@ void UReditusAmpPresentationComponent::ApplyBattleFocus(float DeltaTime,FMinimal
     const float Alpha=FocusBlendSeconds>0.f ? 1.f-FMath::Exp(-FMath::Max(0.f,DeltaTime)*3.f/FocusBlendSeconds) : 1.f;
     BattleFocusDistance=BattleFocusDistance>0.f ? FMath::Lerp(BattleFocusDistance,Desired,Alpha) : Desired;
     auto* Player=UGameplayStatics::GetPlayerController(this,0);
-    int32 Width=1920,Height=1080;
-    if (Player) Player->GetViewportSize(Width,Height);
+    int32 ViewportWidth=1920,ViewportHeight=1080;
+    if (Player) Player->GetViewportSize(ViewportWidth,ViewportHeight);
     const float Sensor=FMath::Clamp(POV.PostProcessSettings.DepthOfFieldSensorWidth,1.f,200.f);
     const float MinStop=FMath::Clamp(MinimumFocusFStop,0.7f,32.f),MaxStop=FMath::Clamp(MaximumFocusFStop,MinStop,32.f);
     const float Required=FMath::Clamp(ReditusBattleFocus::RequiredFStop(Near,Far,BattleFocusDistance,POV.FOV,Sensor,
-        float(FMath::Max(1,Width)),FMath::Clamp(SpriteBlurRadiusPixels,0.1f,2.f)),MinStop,MaxStop);
+        float(FMath::Max(1,ViewportWidth)),FMath::Clamp(SpriteBlurRadiusPixels,0.1f,2.f)),MinStop,MaxStop);
     // Widen the sharp range immediately when a sprite moves; ease its contraction.
     BattleFocusFStop=Required>=BattleFocusFStop ? Required : FMath::Lerp(BattleFocusFStop,Required,Alpha);
     auto& Settings=POV.PostProcessSettings;
@@ -327,7 +327,7 @@ void UReditusAmpPresentationComponent::RestoreCameraVisuals()
 {
     if (!State.IsValid()) return;
     for (auto& Frame:State->Sprites) if (Frame.Sprite.IsValid())
-        if (!Frame.Unit.IsValid() || Flag(Frame.Unit.Get(),TEXT("IsAmbushed"))==Frame.Ambushed)
+        if (!Frame.Unit.IsValid() || ReadAmpFlag(Frame.Unit.Get(),TEXT("IsAmbushed"))==Frame.Ambushed)
             Frame.Sprite->SetRelativeRotation(Frame.Relative);
     State->Sprites.Reset(); State->HaveCamera=false; State->Bounds=FBox(ForceInit);
     AppliedOrbitDegrees=0.f;
@@ -512,7 +512,7 @@ void UReditusAmpPresentationComponent::TickComponent(float DeltaTime,ELevelTick 
         else Bounds+=Unit.Unit->GetActorLocation();
         if (State->Camera.Amount.Value>0.f && Sprite && !State->Sprites.ContainsByPredicate([&](const FSpriteFrame& F) { return F.Sprite.Get()==Sprite; }))
         {
-            FSpriteFrame Frame; Frame.Sprite=Sprite; Frame.Unit=Unit.Unit; Frame.Ambushed=Flag(Unit.Unit,TEXT("IsAmbushed"));
+            FSpriteFrame Frame; Frame.Sprite=Sprite; Frame.Unit=Unit.Unit; Frame.Ambushed=ReadAmpFlag(Unit.Unit,TEXT("IsAmbushed"));
             Frame.Relative=Sprite->GetRelativeRotation(); Frame.World=Sprite->GetComponentRotation(); State->Sprites.Add(Frame);
         }
     }
@@ -521,7 +521,7 @@ void UReditusAmpPresentationComponent::TickComponent(float DeltaTime,ELevelTick 
     if (State->Camera.Amount.Value>0.f && !State->Bounds.IsValid && Bounds.IsValid) { State->Bounds=Bounds; State->Pivot=Bounds.GetCenter(); }
     for (auto& Frame:State->Sprites) if (Frame.Sprite.IsValid())
     {
-        const bool Ambushed=Frame.Unit.IsValid() && Flag(Frame.Unit.Get(),TEXT("IsAmbushed"));
+        const bool Ambushed=Frame.Unit.IsValid() && ReadAmpFlag(Frame.Unit.Get(),TEXT("IsAmbushed"));
         if (Ambushed!=Frame.Ambushed)
         {
             // ATB recovery deliberately turns the enemy back toward the

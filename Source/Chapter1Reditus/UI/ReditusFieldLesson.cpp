@@ -16,6 +16,7 @@
 #include "Engine/LevelScriptActor.h"
 #include "Engine/TriggerVolume.h"
 #include "ReditusStoryQuestLibrary.h"
+#include "ReditusQuestSubsystem.h"
 #include "Engine/Texture2D.h"
 #include "MapIconComponent.h"
 #include "Engine/World.h"
@@ -473,10 +474,84 @@ bool FReditusFieldLesson::Advance(bool bGamepad, float Delta)
     return true;
 }
 
+namespace ReditusField
+{
+    // The jailor's dialogue already records a paid reward in pre-journal saves.
+    static bool HasUnclaimedGuardReward(APlayerController* PC)
+    {
+        auto* Map=FindFProperty<FMapProperty>(PC->GetClass(),TEXT("StoryBasedBools"));
+        if (!Map) return false;
+        auto* Key=CastField<FByteProperty>(Map->KeyProp);
+        auto* Value=CastField<FBoolProperty>(Map->ValueProp);
+        if (!Key || !Key->Enum || !Value) return false;
+        const int64 Number=Key->Enum->GetValueByNameString(TEXT("NewEnumerator22"));
+        if (Number<0 || Number>255) return false;
+        const uint8 Id=uint8(Number);
+        FScriptMapHelper View(Map,Map->ContainerPtrToValuePtr<void>(PC));
+        const auto* Entry=View.FindValueFromHash(&Id);
+        return !Entry || !Value->GetPropertyValue(Entry);
+    }
+
+    static void StartFollowUp(APlayerController* PC, FName Previous, FName Next)
+    {
+        auto* System=UReditusQuestSubsystem::GetQuestSystem(PC);
+        if (!System) return;
+        FDataTableRowHandle Quest;
+        Quest.DataTable=LoadObject<UDataTable>(nullptr,TEXT("/Game/Reditus/Story/DT_QuestCatalog.DT_QuestCatalog"));
+        Quest.RowName=Previous;
+        FReditusQuestSnapshot Snapshot;
+        if (!System->ReadQuest(Quest,Snapshot) || Snapshot.State!=EReditusQuestState::Completed) return;
+        Quest.RowName=Next;
+        if (System->ReadQuest(Quest,Snapshot) && Snapshot.State==EReditusQuestState::Available)
+            UReditusStoryQuestLibrary::AddStoryQuest(PC,Quest);
+    }
+
+    static void CheckGuardReport(APlayerController* PC)
+    {
+        if (HasUnclaimedGuardReward(PC))
+            StartFollowUp(PC,TEXT("Story_SideQuests_WedgeQuests_ReturnWedge"),TEXT("Story_SideQuests_WedgeQuests_ReportBack"));
+    }
+}
+
 struct FReditusCaveProgress
 {
     TWeakObjectPtr<APlayerController> Owner;
     TWeakObjectPtr<UReditusMovementPromptWidget> Hint;
+    TWeakObjectPtr<UUserWidget> RescuePartyScreen;
+    // The short shelf behind the lava jump sits below the takeoff ramp.
+    // Hide only the ramp between this player's sprite and camera.
+    TWeakObjectPtr<AActor> HiddenRamp;
+
+    void UpdateRampView(APlayerController* PC)
+    {
+        AActor* Blocker=nullptr;
+        auto* Pawn=PC->GetPawn();
+        if (IsValid(Pawn) && Pawn==ReditusField::Reference(PC,TEXT("exploreCharacter")) && !PC->bCinematicMode)
+        {
+            const FVector P=Pawn->GetActorLocation();
+            if (P.X>18500.f && P.X<19600.f && P.Y<-22750.f && P.Y>-23300.f && P.Z<-7760.f && P.Z>-8070.f)
+            {
+                FVector Eye;
+                FRotator Look;
+                PC->GetPlayerViewPoint(Eye,Look);
+                FHitResult Hit;
+                const FCollisionQueryParams Query(NAME_None,false,Pawn);
+                if (PC->GetWorld()->LineTraceSingleByChannel(Hit,P+FVector(0,0,18),Eye,ECC_Pawn,Query) &&
+                    Hit.GetActor() && Hit.GetActor()->GetFName()==TEXT("TileMap_Terrain"))
+                    Blocker=Hit.GetActor();
+            }
+        }
+        if (Blocker==HiddenRamp.Get()) return;
+        if (HiddenRamp.IsValid()) PC->HiddenActors.Remove(HiddenRamp.Get());
+        HiddenRamp.Reset();
+        if (Blocker && !PC->HiddenActors.Contains(Blocker))
+        {
+            HiddenRamp=Blocker;
+            PC->HiddenActors.Add(Blocker);
+        }
+    }
+
+    bool bCheckedReport=false;
     bool bObservedParty=false, bHadMacy=false, bTeachJump=false;
     float Seconds=0.f;
     FName Page;
@@ -491,12 +566,18 @@ struct FReditusCaveProgress
     void Tick(APlayerController* PC, bool bGamepad, float Delta)
     {
         using namespace ReditusField;
+        UpdateRampView(PC);
         // Both the pause menu and the pedestal check this same permission.
         // Discovery is a separate overlap, so locking it cannot prevent discovery.
         auto* CanTravel=FindFProperty<FBoolProperty>(PC->GetClass(),TEXT("Can Fast Travel?"));
         if (CanTravel)
         {
             const bool bOpen=BarracksDiscovered(Names(PC,TEXT("FastTravelSites")));
+            if (bOpen && !bCheckedReport && InField(PC))
+            {
+                bCheckedReport=true;
+                CheckGuardReport(PC);
+            }
             if (CanTravel->GetPropertyValue_InContainer(PC)!=bOpen) CanTravel->SetPropertyValue_InContainer(PC,bOpen);
         }
         // SaveMacy already unlocks her, gives her equipment and opens Party.
@@ -505,11 +586,29 @@ struct FReditusCaveProgress
         const bool bInParty=Active.Contains(TEXT("Macy"));
         const bool bRecruited=bInParty || Names(PC,TEXT("ReservePartyMemberIDs")).Contains(TEXT("Macy")) ||
             Names(PC,TEXT("UnlockedPartyCharacterIDs")).Contains(TEXT("Macy"));
-        if (bObservedParty && !bHadMacy && bRecruited) bTeachJump=true;
+        if (bObservedParty && !bHadMacy && bRecruited)
+        {
+            bTeachJump=true;
+            Seconds=0.f;
+            // The rescue opens Party directly while the controller still reports Explore.
+            // Give the player the full lesson after they finish arranging the party.
+            TArray<UUserWidget*> Screens;
+            UWidgetBlueprintLibrary::GetAllWidgetsOfClass(PC,Screens,UUserWidget::StaticClass(),true);
+            for (auto* Screen : Screens)
+            {
+                if (IsValid(Screen) && Screen->GetClass()->GetFName()==TEXT("BP_PartyUI_C") &&
+                    Screen->GetOwningPlayer()==PC)
+                {
+                    RescuePartyScreen=Screen;
+                    break;
+                }
+            }
+        }
         if (Active.Num() && InField(PC)) bObservedParty=true;
         bHadMacy=bRecruited;
         if (!bTeachJump) return;
-        if (!InField(PC) || Flag(PC,TEXT("IsSequence")) || PC->IsMoveInputIgnored() || !bRecruited)
+        if (!InField(PC) || Flag(PC,TEXT("IsSequence")) || PC->IsMoveInputIgnored() || !bRecruited ||
+            (RescuePartyScreen.IsValid() && RescuePartyScreen->IsInViewport() && RescuePartyScreen->IsVisible()))
         {
             Hide();
             return;
@@ -743,6 +842,10 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
     if (bCheckCampDeparture && InField(PC))
     {
         bCheckCampDeparture=false;
+        // Saves made with an uncompiled recipe graph missed the start event.
+        // CraftTutorial2 still owns delivery and unlocks the forge on completion.
+        StartFollowUp(PC,TEXT("Story_CampSideQuests_HerdsmanWorksAtNightQuest"),TEXT("Story_SideQuests_RediitCamp_Q_FindRecipe"));
+        if (BarracksDiscovered(Names(PC,TEXT("FastTravelSites")))) CheckGuardReport(PC);
         WatchCampDeparture(World);
     }
     CheckRobotJoin(PC);
@@ -765,6 +868,14 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
     {
         MarkLeader(*Pawn);
         MarkedLeader=Pawn;
+    }
+    if (CaveProgress && DeferredTravelOverlaps.Num() && InField(PC))
+    {
+        // Wait through loading and the pause menu. SetGenerateOverlapEvents checks
+        // existing overlaps too, so loading at the Barracks still discovers it.
+        for (auto& Pending : DeferredTravelOverlaps)
+            if (auto* Component=Pending.Get()) Component->SetGenerateOverlapEvents(true);
+        DeferredTravelOverlaps.Reset();
     }
     if (CaveProgress) CaveProgress->Tick(PC,bLastInputWasGamepad,DeltaSeconds);
 }

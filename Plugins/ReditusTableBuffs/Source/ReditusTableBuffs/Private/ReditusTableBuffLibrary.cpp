@@ -385,6 +385,8 @@ namespace
         if (Status == TEXT("Zombie")) return TEXT("NewEnumerator4");
         if (Status == TEXT("Imp")) return TEXT("NewEnumerator5");
         if (Status == TEXT("Silence")) return TEXT("NewEnumerator6");
+        // DT_Buffs uses Confuse for the row and Confusion for its status family.
+        if (Status == TEXT("Confusion") || Status == TEXT("Confuse")) return TEXT("NewEnumerator7");
         return nullptr;
     }
 
@@ -399,6 +401,7 @@ namespace
             if (Name == TEXT("BP_Blind_C") || Name == TEXT("BP_BlackSprayBlind_C") ||
                 Name == TEXT("BP_WindVortexBlind_C") || Name == TEXT("BP_AugustusOverdriveBlind_C")) return FName(TEXT("Blind"));
             if (Name == TEXT("BP_BerserkBuff_C") || Name == TEXT("BP_AmpBerserkBuff_C")) return FName(TEXT("Berserk"));
+            if (Name == TEXT("BP_Confusion_C")) return FName(TEXT("Confusion"));
         }
         return NAME_None;
     }
@@ -767,7 +770,7 @@ bool UReditusTableBuffState::Apply(AActor* InBattle, UActorComponent* Clock, UDa
     {
         const int32 Base = ReadInt(GetOwner(), TEXT("defense"));
         UE_LOG(LogReditusTableBuffs, Display, TEXT("Applied %s on %s for %d full cycles. Defense %d -> %d."),
-            *ID.ToString(), *GetNameSafe(GetOwner()), Row.OwnerCycles,
+            *ID.ToString(), *GetNameSafe(GetOwner()), Row.OwnerCycles, Base,
             UReditusTableBuffLibrary::GetBuffedDefense(GetOwner(), Base));
     }
     else

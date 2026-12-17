@@ -26,8 +26,10 @@ namespace ReditusBandit
     {
         return TurnsSince>=2 && CanHelp && !HasProtect && MP>=15;
     }
-    inline int32 Amp(int32 Available, bool Easy)
+    inline int32 Amp(int32 Available, bool Easy, FName Skill)
     {
+        // Crossbow Frenzy spends one earned point on either difficulty.
+        if (Skill==TEXT("MacyOverdrive")) return Available>0 ? 1 : 0;
         return Available>=3 && !Easy ? 3 : 0;
     }
     inline void ForceSkill(FReditusATBAction& A,FName ID)

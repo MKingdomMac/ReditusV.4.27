@@ -46,7 +46,7 @@ namespace
         return Field ? Cast<T>(Field->GetObjectPropertyValue_InContainer(Object)) : nullptr;
     }
 
-    bool Flag(const UObject* Object, FName Name)
+    bool ReadFocusShotFlag(const UObject* Object, FName Name)
     {
         const auto* Field = FindMember<FBoolProperty>(Object, Name);
         return Field && Field->GetPropertyValue_InContainer(Object);
@@ -54,7 +54,7 @@ namespace
 
     bool IsAlive(const AActor* Target)
     {
-        if (!IsValid(Target) || Flag(Target, TEXT("IsDead?"))) return false;
+        if (!IsValid(Target) || ReadFocusShotFlag(Target, TEXT("IsDead?"))) return false;
         const auto* HP = FindMember<FNumericProperty>(Target, TEXT("currentHP"));
         if (!HP) return true;
         const void* Value = HP->ContainerPtrToValuePtr<void>(Target);
@@ -229,8 +229,8 @@ bool AReditusFocusShotSession::GetFocusShotRifleResult(EReditusFocusShotResult R
 
 bool AReditusFocusShotSession::CanHitFocusShotTarget(AActor* BattleController, AActor* Target)
 {
-    return IsValid(BattleController) && !Flag(BattleController, TEXT("isBattleOver")) &&
-        IsAlive(Target) && !Flag(Target, TEXT("Swallowed"));
+    return IsValid(BattleController) && !ReadFocusShotFlag(BattleController, TEXT("isBattleOver")) &&
+        IsAlive(Target) && !ReadFocusShotFlag(Target, TEXT("Swallowed"));
 }
 
 float AReditusFocusShotSession::GetFocusShotRifleFlightTime(FTransform MuzzleTransform,
@@ -337,7 +337,7 @@ void AReditusFocusShotSession::StartFocusShot(APlayerController* PlayerControlle
 
 bool AReditusFocusShotSession::OwnsBattleAction() const
 {
-    return !Flag(Battle.Get(), TEXT("isBattleOver")) &&
+    return !ReadFocusShotFlag(Battle.Get(), TEXT("isBattleOver")) &&
         (!bTracksFiringUnit || (FiringUnit.IsValid() &&
             ObjectMember<AActor>(Battle.Get(), TEXT("currentAttackingUnit")) == FiringUnit.Get()));
 }

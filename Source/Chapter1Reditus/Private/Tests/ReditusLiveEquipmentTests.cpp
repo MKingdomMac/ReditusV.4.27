@@ -1,6 +1,7 @@
 #include "CoreMinimal.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "ReditusTableBuffLibrary.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -91,6 +92,28 @@ bool FReditusLiveEquipmentTest::RunTest(const FString&)
     TestEqual(TEXT("Re-equipping restores one skill"), CountFocus(), 1);
     TestEqual(TEXT("All equipment changes retain HP"), Number(TEXT("currentHP")), int64(42));
     TestEqual(TEXT("All equipment changes retain MP"), Number(TEXT("currentMP")), int64(37));
+
+    // Exercise the actual equip path and battle lookup, including the distinction
+    // between Confusion on the sweater and Poison on the Mediocris Ring.
+    auto* BattleClass = LoadClass<AActor>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleController.BP_BattleController_C"));
+    auto* Confusion = LoadClass<AActor>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Skills/Buffs/BP_Confusion.BP_Confusion_C"));
+    auto* Poison = LoadClass<AActor>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Skills/Buffs/BP_Poison.BP_Poison_C"));
+    auto* Battle = BattleClass ? World->SpawnActor<AActor>(BattleClass, FTransform::Identity, Spawn) : nullptr;
+    auto* BattleRef = FindFProperty<FObjectPropertyBase>(UnitClass, TEXT("battleController"));
+    auto* PlayerRef = Battle ? FindFProperty<FObjectPropertyBase>(BattleClass, TEXT("jRPGPlayerController")) : nullptr;
+    if (!TestTrue(TEXT("Status effects and battle references load"), Confusion && Poison && BattleRef && PlayerRef)) return false;
+    BattleRef->SetObjectPropertyValue_InContainer(Unit, Battle);
+    PlayerRef->SetObjectPropertyValue_InContainer(Battle, PC);
+    const auto Applies = [Unit](UClass* Effect, float Roll)
+    {
+        return UReditusTableBuffLibrary::PassesLegacyBuffResistanceRoll(Unit, Effect, 0.8f, Roll);
+    };
+    TestTrue(TEXT("Without the sweater, Confusion passes at 0.6"), Applies(Confusion, 0.6f));
+    if (!TestTrue(TEXT("Equip the Fleece Sweater"), Call(TEXT("AddEquipmentToInventory"), TEXT("Sweater")) &&
+        Call(TEXT("WearEquipmentOnUnit"), TEXT("Sweater")))) return false;
+    TestTrue(TEXT("Resist still allows Confusion at half the base chance"), Applies(Confusion, 0.4f));
+    TestFalse(TEXT("Sweater blocks Confusion above half the base chance"), Applies(Confusion, 0.401f));
+    TestTrue(TEXT("Sweater leaves Poison unchanged"), Applies(Poison, 0.6f));
     return true;
 }
 #endif

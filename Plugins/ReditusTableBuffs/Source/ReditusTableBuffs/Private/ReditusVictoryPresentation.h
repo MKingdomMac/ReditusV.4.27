@@ -21,6 +21,7 @@ namespace ReditusVictoryPresentation
 {
     UWidget* Build(UUserWidget* Widget, UPanelWidget* Drops, int32 EXP, int32 Gold, const UTextBlock* FontSource,
         const FReditusEncounterMastery* Mastery);
+    bool AdvanceCoreDialogue(UUserWidget* Widget, FReditusEncounterMastery& Encounter);
     UWidget* BuildLevelUp(UUserWidget* Widget, const FReditusLevelUpChanges& Changes);
     bool UpdateTechMastery(UUserWidget* Widget, const UTextBlock* FontSource, const FText& Status);
     void Reveal(UUserWidget* Widget, UWidget* Panel, APlayerController* Player, AActor* StaticCamera,

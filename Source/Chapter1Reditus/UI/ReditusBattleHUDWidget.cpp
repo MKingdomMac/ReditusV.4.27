@@ -433,7 +433,7 @@ void UReditusBattleHUDWidget::InitializeSkin()
         SkinTexture->AddressY=TA_Clamp;
         SkinTexture->LODGroup=TEXTUREGROUP_UI;
         FTexture2DMipMap& SkinMip=SkinTexture->PlatformData->Mips[0];
-        FColor* Destination=static_cast<FColor*>(SkinMip.BulkData.Lock(LOCK_READ_WRITE));
+        FColor* Destination=reinterpret_cast<FColor*>(SkinMip.BulkData.Lock(LOCK_READ_WRITE));
         if (!Destination) { SkinMip.BulkData.Unlock(); return Result; }
         for (int32 I=0; I<Artwork.Width*Artwork.Height; ++I)
         {
@@ -602,22 +602,23 @@ UReditusBattleHUDWidget::FButtonView UReditusBattleHUDWidget::MakeButton(EReditu
     }
     View.Label = MakeText(Label, Compact ? 17 : Command == EReditusHUDCommand::SelectMenuEntry ? 18 : 20);
     UWidget* LabelContent=View.Label;
-    if (MenuEntry)
+    const bool bFitLabel = MenuEntry || Command == EReditusHUDCommand::Run;
+    if (bFitLabel)
     {
         UScaleBox* NameScale=WidgetTree->ConstructWidget<UScaleBox>();
         NameScale->SetStretch(EStretch::ScaleToFit);
         NameScale->SetStretchDirection(EStretchDirection::DownOnly);
         auto* NamePlacement=CastChecked<UScaleBoxSlot>(NameScale->AddChild(View.Label));
-        NamePlacement->SetHorizontalAlignment(HAlign_Left);
+        NamePlacement->SetHorizontalAlignment(MenuEntry ? HAlign_Left : HAlign_Center);
         NamePlacement->SetVerticalAlignment(VAlign_Center);
         LabelContent=NameScale;
     }
     UHorizontalBoxSlot* LabelSlot = Contents->AddChildToHorizontalBox(LabelContent);
     LabelSlot->SetPadding(FMargin(MenuEntry ? 3.f : 8.f,0.f));
     LabelSlot->SetVerticalAlignment(VAlign_Center);
+    if (bFitLabel) LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     if (MenuEntry)
     {
-        LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
         View.Detail = MakeText(FText::GetEmpty(),16);
         View.Detail->SetJustification(ETextJustify::Right);
         USizeBox* DetailSize = WidgetTree->ConstructWidget<USizeBox>();
@@ -627,7 +628,7 @@ UReditusBattleHUDWidget::FButtonView UReditusBattleHUDWidget::MakeButton(EReditu
         Contents->AddChildToHorizontalBox(DetailSize)->SetVerticalAlignment(VAlign_Center);
     }
     UButtonSlot* ContentPlacement=CastChecked<UButtonSlot>(View.Button->AddChild(Contents));
-    if (MenuEntry) ContentPlacement->SetHorizontalAlignment(HAlign_Fill);
+    if (bFitLabel) ContentPlacement->SetHorizontalAlignment(HAlign_Fill);
     FButtonStyle Style = View.Button->WidgetStyle;
     Style.Normal = Command==EReditusHUDCommand::CycleBattleSpeed ? GoldFrameBrush : SilverFrameBrush;
     Style.Hovered = SelectedFrameBrush;
@@ -1464,7 +1465,19 @@ bool UReditusBattleHUDWidget::RouteGameplayInput(FName Action, FKey Key)
     return true;
 }
 
+bool UReditusBattleHUDWidget::IsRunBlocked() const
+{
+    return !bAllowRun || (IsValid(EscapePresenter) ? EscapePresenter->IsRunBlocked()
+        : ReditusHackTargeting::HasFlag(GetOwningPlayer(),TEXT("Can'tFlee")));
+}
+
 bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) const
+{
+    return CanSelectCommand(Command) && (Command!=EReditusHUDCommand::Run || !IsRunBlocked());
+}
+
+// A ready character can select Run to learn why escape is unavailable.
+bool UReditusBattleHUDWidget::CanSelectCommand(EReditusHUDCommand Command) const
 {
     if (bInputSuspended || UGameplayStatics::IsGamePaused(this) ||
         ReditusHackTargeting::IsRecruitmentActive(GetOwningPlayer())) return false;
@@ -1486,7 +1499,6 @@ bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) cons
     case EReditusHUDCommand::Overdrive: return ReditusHUDPolicy::CanOverdrive(Allowed,Data->bCanOverdrive,Data->bOverdriveEntered);
     case EReditusHUDCommand::Hack: return Data->bCanHack;
     case EReditusHUDCommand::ChangeParty: return bAllowPartyChanges;
-    case EReditusHUDCommand::Run: return bAllowRun && !ReditusHackTargeting::HasFlag(GetOwningPlayer(),TEXT("Can'tFlee"));
     case EReditusHUDCommand::IncreaseAmp: return Data->CommittedAmp<Data->TotalAmp;
     case EReditusHUDCommand::DecreaseAmp: return Data->CommittedAmp>0;
     case EReditusHUDCommand::ReadyAlly:
@@ -1502,11 +1514,22 @@ bool UReditusBattleHUDWidget::CanExecuteCommand(EReditusHUDCommand Command) cons
 
 bool UReditusBattleHUDWidget::RequestCommand(EReditusHUDCommand Command)
 {
-    if (!CanExecuteCommand(Command))
+    if (!CanSelectCommand(Command))
     {
         LastInputStatus=FString::Printf(TEXT("Unavailable: %s; commands=%d owner=%s"),*CommandLabel(Command).ToString(),bCommandsEnabled,*GetNameSafe(GetSelectedUnit()));
         if (bLogInput) UE_LOG(LogTemp,Log,TEXT("Battle HUD: %s"),*LastInputStatus);
         return false;
+    }
+    if (Command==EReditusHUDCommand::Run && IsRunBlocked())
+    {
+        const FText Message=NSLOCTEXT("ReditusHUD","RunBlocked","You can't flee from this battle.");
+        LastInputStatus=Message.ToString();
+        // Interrupt ordinary notices immediately, then resume them. Repeated
+        // selections refresh this one message without filling the queue.
+        if (NoticeRemaining>0.f && !CurrentBattleNotice.EqualTo(Message))
+            NoticeQueue.Insert(FNotice{CurrentBattleNotice,NoticeRemaining},0);
+        DisplayBattleNotice(Message,2.f);
+        return true; // Consume the input before the presenter or Blueprint can start Run.
     }
     if (bTargetSelectionActive && Command==EReditusHUDCommand::Attack && !IsMenuOpen())
     {
@@ -1598,7 +1621,7 @@ void UReditusBattleHUDWidget::MoveCommandSelection(int32 Horizontal,int32 Vertic
     const int32 PreviousCommand=SelectedCommand;
     const int32 Offset=bAlternateCommands ? 4 : 0;
     bool Enabled[4];
-    for (int32 I=0; I<4; ++I) Enabled[I]=CanExecuteCommand(CommandOrder[Offset+I]);
+    for (int32 I=0; I<4; ++I) Enabled[I]=CanSelectCommand(CommandOrder[Offset+I]);
     SelectedCommand=Offset+ReditusHUDInputPolicy::CrossMove(SelectedCommand%4,Horizontal,Vertical,Enabled);
     if (PreviousCommand!=SelectedCommand) PlayNavigationCue();
     Refresh();
@@ -1920,14 +1943,20 @@ void UReditusBattleHUDWidget::Refresh()
     const bool ShowCommands=!MenuVisible && !bTargetSelectionActive &&
         CanExecuteCommand(bCampHackGuide ? EReditusHUDCommand::Items : EReditusHUDCommand::Attack);
     const int32 Offset=bAlternateCommands ? 4 : 0;
-    if (bCommandsEnabled && !IsMenuOpen() && Buttons.IsValidIndex(SelectedCommand) && !CanExecuteCommand(Buttons[SelectedCommand].Command))
-        for (int32 I=Offset; I<Offset+4; ++I) if (CanExecuteCommand(Buttons[I].Command)) { SelectedCommand=I; break; }
+    if (bCommandsEnabled && !IsMenuOpen() && Buttons.IsValidIndex(SelectedCommand) && !CanSelectCommand(Buttons[SelectedCommand].Command))
+        for (int32 I=Offset; I<Offset+4; ++I) if (CanSelectCommand(Buttons[I].Command)) { SelectedCommand=I; break; }
     for (int32 I=0; I<Buttons.Num(); ++I)
     {
         FButtonView& View=Buttons[I];
         const bool Visible=(I>=4)==bAlternateCommands && (View.Command!=EReditusHUDCommand::Hack || (Data && Data->bCanHack));
         View.Button->SetVisibility(Visible ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
-        View.Button->SetIsEnabled(CanExecuteCommand(View.Command));
+        View.Button->SetIsEnabled(CanSelectCommand(View.Command));
+        if (Visible && View.Command==EReditusHUDCommand::Run)
+        {
+            const FText Label=IsValid(EscapePresenter) && EscapePresenter->IsTrainingBattle()
+                ? NSLOCTEXT("ReditusHUD","EndTrainingCommand","END TRAINING") : CommandLabel(View.Command);
+            if (!View.Label->GetText().EqualTo(Label)) View.Label->SetText(Label);
+        }
         const bool Highlighted = I==SelectedCommand || (bCampHackGuide && View.Command==EReditusHUDCommand::Hack);
         View.Label->SetColorAndOpacity(FSlateColor(Highlighted ? Gold : FLinearColor::White));
         FButtonStyle Style=View.Button->WidgetStyle;
@@ -2169,7 +2198,14 @@ void UReditusBattleHUDWidget::AdvanceBattleNotices(float Seconds)
         CurrentBattleNotice=FText::GetEmpty(); return;
     }
     const FNotice Next=NoticeQueue[0]; NoticeQueue.RemoveAt(0);
-    CurrentBattleNotice=Next.Message; NoticeRemaining=Next.Seconds;
+    DisplayBattleNotice(Next.Message,Next.Seconds);
+}
+
+void UReditusBattleHUDWidget::DisplayBattleNotice(const FText& Message,float Seconds)
+{
+    CurrentBattleNotice=Message;
+    NoticeRemaining=Seconds;
+    if (!NoticeFrame || !NoticeText) return;
     NoticeText->SetText(CurrentBattleNotice);
     NoticeFrame->SetVisibility(ESlateVisibility::HitTestInvisible);
 }

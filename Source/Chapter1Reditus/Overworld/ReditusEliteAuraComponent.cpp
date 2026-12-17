@@ -72,7 +72,18 @@ void UReditusEliteAuraComponent::RefreshAura()
     DynamicMaterial->SetTextureParameterValue(TEXT("AuraTexture"),Texture);
     DynamicMaterial->SetVectorParameterValue(TEXT("FrameUVMin"),FLinearColor(Min.X,Min.Y,0,0));
     DynamicMaterial->SetVectorParameterValue(TEXT("FrameUVMax"),FLinearColor(Max.X,Max.Y,0,0));
-    DynamicMaterial->SetVectorParameterValue(TEXT("TexelSize"),FLinearColor(1.f/Texture->GetSizeX(),1.f/Texture->GetSizeY(),0,0));
+    FIntPoint TextureSize(Texture->GetSizeX(), Texture->GetSizeY());
+    // Headless editor runs can load sprite frames without platform texture data.
+    if (TextureSize.X <= 0 || TextureSize.Y <= 0)
+    {
+        TextureSize = Texture->GetImportedSize();
+    }
+    if (TextureSize.X <= 0 || TextureSize.Y <= 0)
+    {
+        Aura->SetVisibility(false);
+        return;
+    }
+    DynamicMaterial->SetVectorParameterValue(TEXT("TexelSize"),FLinearColor(1.f/TextureSize.X,1.f/TextureSize.Y,0,0));
     DynamicMaterial->SetScalarParameterValue(TEXT("OutlineWidth"),Width);DynamicMaterial->SetScalarParameterValue(TEXT("GlowWidth"),Glow);
     const float Pulse = 1.f + FMath::Clamp(PulseAmount, 0.f, .25f) * FMath::Sin(GetWorld()->GetTimeSeconds() * FMath::Max(0.f, PulseSpeed));
     DynamicMaterial->SetScalarParameterValue(TEXT("AuraBrightness"),FMath::Max(0.f,AuraBrightness)*Pulse);

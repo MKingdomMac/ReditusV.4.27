@@ -49,7 +49,7 @@ namespace
             if (Icon && !IsValid(Icon)) It->CancelLatentActions();
         }
     }
-    bool Flag(const UObject* Object,FName Field)
+    bool ReadDefenseFlag(const UObject* Object,FName Field)
     {
         const auto* P=IsValid(Object) ? FindFProperty<FBoolProperty>(Object->GetClass(),Field) : nullptr;
         return P && P->GetPropertyValue_InContainer(Object);
@@ -214,7 +214,7 @@ void AReditusDefenseEncounter::BeginPlay()
     {
         if (State!=EReditusDefenseState::Unstarted) { GetWorldTimerManager().ClearTimer(AutoStartTimer);return; }
         auto* PC=UGameplayStatics::GetPlayerController(this,0);
-        if (PC && PC->GetPawn() && !Flag(PC,TEXT("isInputBlocked"))) RequestStart(PC);
+        if (PC && PC->GetPawn() && !ReadDefenseFlag(PC,TEXT("isInputBlocked"))) RequestStart(PC);
     }),0.5f,true);
 }
 AReditusDefenseEncounter* AReditusDefenseEncounter::FindFor(const UObject* Context)
@@ -458,7 +458,7 @@ void AReditusDefenseEncounter::Tick(float Delta)
     {
         Player=GetWorld()->GetFirstPlayerController();
         auto* Pawn=Player ? Player->GetPawn() : nullptr;
-        if (!IsValid(Pawn) || !Exploring() || Flag(Player,TEXT("isInputBlocked")) ||
+        if (!IsValid(Pawn) || !Exploring() || ReadDefenseFlag(Player,TEXT("isInputBlocked")) ||
             Player->IsMoveInputIgnored() || Player->GetViewTarget()!=Pawn ||
             FVector::DistSquared(Pawn->GetActorLocation(),Objective->GetActorLocation())>FMath::Square(400.f))
         {
@@ -483,7 +483,7 @@ void AReditusDefenseEncounter::Tick(float Delta)
     // pausing because the Blueprint may already have changed game state.
     if (BattleAttacker==INDEX_NONE)
         for (const auto& Entry:Attackers)
-            if (!Entry.Defeated && Flag(Entry.Actor.Get(),TEXT("isStartingBattle")) && BeginAttackerBattle(Entry.Actor.Get())) break;
+            if (!Entry.Defeated && ReadDefenseFlag(Entry.Actor.Get(),TEXT("isStartingBattle")) && BeginAttackerBattle(Entry.Actor.Get())) break;
     const bool OnMap=Exploring() && BattleAttacker==INDEX_NONE;
     if (OnMap && StageAttackers && IsValid(Screen) && !Screen->IsInViewport()) Screen->AddToViewport(100);
     // The existing battle return can recreate the normal party pawn. Park that
@@ -524,7 +524,7 @@ void AReditusDefenseEncounter::Tick(float Delta)
         if (!Enemy) { Entry.Defeated=true;continue; }
         // Staged attackers travel by waypoint without an AI controller.
         // Let only the controlled squad engage, through EnemyNPC's own event.
-        if (StageAttackers && OnMap && BattleAttacker==INDEX_NONE && Player && !Flag(Player,TEXT("isInputBlocked")))
+        if (StageAttackers && OnMap && BattleAttacker==INDEX_NONE && Player && !ReadDefenseFlag(Player,TEXT("isInputBlocked")))
         {
             auto* Leader=Player->GetPawn();
             if (IsValid(Leader) && SquadPawns.Contains(Leader) &&
@@ -532,7 +532,7 @@ void AReditusDefenseEncounter::Tick(float Delta)
                 FMath::Abs(Leader->GetActorLocation().Z-Enemy->GetActorLocation().Z)<120.f)
             {
                 Call(Enemy,TEXT("StartBattle"));
-                if (Flag(Enemy,TEXT("isStartingBattle")) && BeginAttackerBattle(Enemy)) continue;
+                if (ReadDefenseFlag(Enemy,TEXT("isStartingBattle")) && BeginAttackerBattle(Enemy)) continue;
             }
         }
         if (FVector::DistSquared2D(Enemy->GetActorLocation(),Objective->GetActorLocation())<=FMath::Square(ObjectiveReachRadius))

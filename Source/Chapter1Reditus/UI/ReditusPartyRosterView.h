@@ -51,6 +51,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Reditus|Party")
     static void ShowRecoveredCore(UObject* Controller, FName CoreItem);
 
+    UFUNCTION(BlueprintCallable, Category="Reditus|Party")
+    static void AwardVictoryRobotCores(AActor* BattleController);
+
     static UObject* GetController(UUserWidget* Party);
     static FName GetHighlightedCharacter(UUserWidget* Party);
     static FName GetWaitingStoryCharacter(UObject* Controller);

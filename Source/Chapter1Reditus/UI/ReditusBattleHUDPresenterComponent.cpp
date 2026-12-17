@@ -1,4 +1,5 @@
 #include "ReditusBattleHUDPresenterComponent.h"
+#include "../ReditusSkillRequirements.h"
 #include "ReditusBattleHUDWidget.h"
 #include "ReditusTutorialPrivate.h"
 #include "ReditusBattleHUDPolicy.h"
@@ -911,15 +912,7 @@ namespace
     }
 #endif
 
-    // Salt Shot's legacy rejection path assumes BP_AugustusPlayerUnit and
-    // cannot finish a queued action for a data-driven BP_PlayerUnitBase.
-    // Mirror BP_UnitBase.IsRangeUnit before reserving a turn. Its two
-    // inputs are the live ranged flag and AttackAnimation.NewEnumerator2.
-    bool MissingRangedWeapon(AActor* Unit,FName ID)
-    {
-        if (ID!=TEXT("SaltBulletSkill")) return false;
-        return !Boolean(Unit,TEXT("IsRangedUnit")) && Number(Unit,TEXT("AttackAnimation"))!=2;
-    }
+    using ReditusSkillRequirements::MissingRangedWeapon;
 
     bool CanUseATBListEntry(AActor* Unit,EReditusHUDCommand Command,const FHUDTableRow& Row,
         const FText* PartnerMessage=nullptr)
@@ -1613,8 +1606,69 @@ bool UReditusBattleHUDPresenterComponent::IsBattleMoveUnlocked(AActor* Unit,FNam
     return ReadSkillAccess(Unit,Player,PartyMemberSkillDefinitions,EquipmentSkillDefinitions,bOverdrive).Allows(MoveID);
 }
 
+bool UReditusBattleHUDPresenterComponent::IsTrainingBattle() const
+{
+    // The camp dummy and Bucket of Bolts reuse the same battle actor.
+    const auto Opponents=Actors(ObjectValue(GetOwner(),TEXT("currentBattle")),TEXT("enemyUnits"));
+    return Opponents.Num()==1 && Opponents[0]->GetClass()->GetFName()==TEXT("BP_BattleDummy_C");
+}
+
+bool UReditusBattleHUDPresenterComponent::IsNativeOnlyMenu() const
+{
+    return NativeMenuCommand==EReditusHUDCommand::ChangeParty || NativeMenuCommand==EReditusHUDCommand::Hack ||
+        NativeMenuCommand==EReditusHUDCommand::Run;
+}
+
+bool UReditusBattleHUDPresenterComponent::OpenTrainingMenu(AActor* Unit)
+{
+    if (bRouting || !IsValid(Unit) || !IsValid(HUD) || HUD->IsMenuOpen() || HUD->IsTargetSelectionActive() ||
+        CommandOwner(GetOwner())!=Unit || HUD->GetSelectedUnit()!=Unit || IsEscapeInputLocked() ||
+        Boolean(GetOwner(),TEXT("isBattleOver"))) return false;
+
+    FReditusBattleHUDMenuEntry Keep,End;
+    Keep.ID=TEXT("KeepTraining");
+    Keep.Label=NSLOCTEXT("ReditusHUD","KeepTraining","Keep Training");
+    Keep.Description=NSLOCTEXT("ReditusHUD","KeepTrainingHelp","Continue practicing against the dummy.");
+    End.ID=TEXT("EndTraining");
+    End.Label=NSLOCTEXT("ReditusHUD","EndTraining","End Training");
+    End.Description=NSLOCTEXT("ReditusHUD","EndTrainingHelp","Stop practicing and return to camp.");
+
+    ClearNativeMenu();
+    NativeMenuCommand=EReditusHUDCommand::Run;
+    NativeMenuOwner=Unit;
+    TrainingEncounter=Cast<AActor>(ObjectValue(GetOwner(),TEXT("currentBattle")));
+    HUD->ShowListMenu(NSLOCTEXT("ReditusHUD","EndTrainingQuestion","END TRAINING?"),{Keep,End});
+    return true;
+}
+
+void UReditusBattleHUDPresenterComponent::ChooseTrainingOption(AActor* Unit,FName EntryID)
+{
+    if (bRouting || !IsValid(HUD) || !HUD->IsNativeListOpen() || Unit!=NativeMenuOwner) return;
+    AActor* Encounter=TrainingEncounter.Get();
+    const bool bEnd=EntryID==TEXT("EndTraining") && IsValid(Encounter) &&
+        ObjectValue(GetOwner(),TEXT("currentBattle"))==Encounter && !Boolean(GetOwner(),TEXT("isBattleOver")) &&
+        IsTrainingBattle() && !IsRunBlocked() && CommandOwner(GetOwner())==Unit;
+#if REDITUS_HUD_HAS_ATB
+    if (bEnd)
+        if (const auto* Clock=RunningATB(GetOwner()))
+            if (Clock->IsActionLaneBusy())
+            {
+                HUD->ShowBattleNotice(NSLOCTEXT("ReditusHUD","TrainingBusy","Wait for the current move to finish, then confirm."),1.5f);
+                return;
+            }
+#endif
+    ClearNativeMenu();
+    HUD->CloseListMenu();
+    if (!bEnd) return;
+    // Use the usual non-victory return to exploration. No action or escape challenge is submitted.
+    BindLegacyBattleResult(Encounter,GetOwner());
+    if (!CallNoArgumentEvent(Encounter,TEXT("Flee")))
+        HUD->ShowBattleNotice(NSLOCTEXT("ReditusHUD","TrainingExitFailed","Could not end training. Try again."),2.f);
+}
+
 void UReditusBattleHUDPresenterComponent::ClearNativeMenu()
 {
+    TrainingEncounter.Reset();
     NativeMenuSource=nullptr;
     NativeMenuOwner=nullptr;
     PendingMenuOwner=nullptr;
@@ -1904,6 +1958,11 @@ bool UReditusBattleHUDPresenterComponent::SubmitATBListAction(AActor* Unit,FName
 
 void UReditusBattleHUDPresenterComponent::HandleNativeMenuChosen(AActor* Unit,FName EntryID)
 {
+    if (NativeMenuOwner && NativeMenuCommand==EReditusHUDCommand::Run)
+    {
+        ChooseTrainingOption(Unit,EntryID);
+        return;
+    }
 #if REDITUS_HUD_HAS_ATB
     if (IsValid(NativeMenuOwner) && NativeMenuCommand==EReditusHUDCommand::ChangeParty)
     {
@@ -1991,6 +2050,11 @@ void UReditusBattleHUDPresenterComponent::HandleNativeMenuChosen(AActor* Unit,FN
 void UReditusBattleHUDPresenterComponent::HandleNativeMenuCancelled(AActor* Unit)
 {
     if (!HUD) return;
+    if (NativeMenuOwner && NativeMenuCommand==EReditusHUDCommand::Run)
+    {
+        ClearNativeMenu();
+        return;
+    }
 #if REDITUS_HUD_HAS_ATB
     if (RunningATB(GetOwner()))
     {
@@ -2796,8 +2860,7 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
         CommandWindow=ReditusHUDInputPolicy::LegacyCommandSurface(CommandWindow,LegacySelection) &&
             IsPartyActor && !Boolean(OldActions,TEXT("isUIInputBlocked"));
     }
-    const bool bNativeOnlyMenu=bUsingATB && HUD->IsNativeListOpen() &&
-        (NativeMenuCommand==EReditusHUDCommand::ChangeParty || NativeMenuCommand==EReditusHUDCommand::Hack);
+    const bool bNativeOnlyMenu=bUsingATB && HUD->IsNativeListOpen() && IsNativeOnlyMenu();
     if ((NativeMenuSource || bNativeOnlyMenu) && IsValid(NativeMenuOwner) && CurrentActor==NativeMenuOwner) CommandWindow=true;
     if (IsValid(PendingMenuOwner) && CurrentActor==PendingMenuOwner && HUD->IsNativeListOpen()) CommandWindow=true;
     if (bRouteLegacyCommands && !OwnsLegacyCommand) CommandWindow=false;
@@ -2953,6 +3016,11 @@ void UReditusBattleHUDPresenterComponent::SetLegacyWidgetsToHide(const TArray<UW
 
 bool UReditusBattleHUDPresenterComponent::HandleCommand(AActor* Unit,EReditusHUDCommand Command)
 {
+    if (Command==EReditusHUDCommand::Run)
+    {
+        if (IsRunBlocked()) return false;
+        if (IsTrainingBattle()) return OpenTrainingMenu(Unit);
+    }
     const ReditusHUDInputPolicy::CommandRoute Route=ReditusHUDInputPolicy::ChooseCommandRoute(bRouteLegacyCommands,OnCommandRequested.IsBound());
     if (Route==ReditusHUDInputPolicy::CommandRoute::Legacy) return ExecuteLegacyCommand(Unit,Command);
     if (Route==ReditusHUDInputPolicy::CommandRoute::Blueprint)
@@ -2970,6 +3038,7 @@ bool UReditusBattleHUDPresenterComponent::HandleCommand(AActor* Unit,EReditusHUD
 bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,EReditusHUDCommand Command)
 {
     if (!IsValid(Unit) || bRouting) return false;
+    if (Command==EReditusHUDCommand::Run && IsRunBlocked()) return false;
     if (IsEscapeInputLocked() && Command!=EReditusHUDCommand::CycleBattleSpeed) return false;
     // Never promote a future ready entry by writing currentAttackingUnit.
     // Legacy commands are permitted only for the unit the existing controller owns.
@@ -2980,6 +3049,7 @@ bool UReditusBattleHUDPresenterComponent::ExecuteLegacyCommand(AActor* Unit,ERed
         if (bLogCommandRouting) UE_LOG(LogReditusBattleHUD,Log,TEXT("%s"),*LastRouteStatus);
         return false;
     }
+    if (Command==EReditusHUDCommand::Run && IsTrainingBattle()) return OpenTrainingMenu(Unit);
     if (Command==EReditusHUDCommand::Run && EscapeSettings.bEnabled && RunningATB(GetOwner()))
         return StartEscapeAttempt(Unit);
     FName Function;
@@ -3223,8 +3293,7 @@ void UReditusBattleHUDPresenterComponent::ReconcileATBCommandContext()
         return;
     }
     AActor* Next=ReservePickerOwner ? ReservePickerOwner : (Eligible(RawOwner) ? RawOwner : nullptr);
-    const bool bNativeOnlyMenuState=NativeMenuOwner &&
-        (NativeMenuCommand==EReditusHUDCommand::ChangeParty || NativeMenuCommand==EReditusHUDCommand::Hack);
+    const bool bNativeOnlyMenuState=NativeMenuOwner && IsNativeOnlyMenu();
     const bool bNativeOnlyMenuOpen=bNativeOnlyMenuState && HUD->IsNativeListOpen();
     if (bNativeOnlyMenuOpen && Eligible(NativeMenuOwner)) Next=NativeMenuOwner;
     // A late legacy cleanup may clear ownership while a valid list/draft is

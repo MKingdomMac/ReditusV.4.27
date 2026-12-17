@@ -26,7 +26,7 @@ namespace
         const auto* P = IsValid(Owner) ? FindFProperty<FObjectPropertyBase>(Owner->GetClass(), Key) : nullptr;
         return P ? Cast<T>(P->GetObjectPropertyValue_InContainer(Owner)) : nullptr;
     }
-    bool Flag(UObject* Owner, FName Key)
+    bool ReadRuinsFlag(UObject* Owner, FName Key)
     {
         const auto* P = IsValid(Owner) ? FindFProperty<FBoolProperty>(Owner->GetClass(), Key) : nullptr;
         return P && P->GetPropertyValue_InContainer(Owner);
@@ -61,7 +61,7 @@ namespace
     {
         auto* State=World->GetGameState();
         auto* Mode=FindFProperty<FByteProperty>(PC->GetClass(),TEXT("gameState"));
-        if (!State || Flag(PC,TEXT("isInputBlocked")) || !Mode || !Mode->Enum ||
+        if (!State || ReadRuinsFlag(PC,TEXT("isInputBlocked")) || !Mode || !Mode->Enum ||
             Mode->GetPropertyValue_InContainer(PC)!=Mode->Enum->GetValueByNameString(TEXT("NewEnumerator0"))) return;
         auto* P=FindFProperty<FMulticastDelegateProperty>(State->GetClass(),TEXT("WasSeen"));
         if (!P || !P->SignatureFunction || P->SignatureFunction->ParmsSize!=0) return;
@@ -174,8 +174,8 @@ void UReditusRuinsMap::Tick(float DeltaTime)
         Cone.Eye=Eye;
         const auto* Seen=Perception->GetActorInfo(*Player);
         Cone.bAlert=Seen && Seen->IsSenseActive(UAISense::GetSenseID<UAISense_Sight>()) &&
-            !Flag(AI,TEXT("PlayerIsCloaked"));
-        if (Cone.bAlert && Flag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
+            !ReadRuinsFlag(AI,TEXT("PlayerIsCloaked"));
+        if (Cone.bAlert && ReadRuinsFlag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
         const float Radius=Cone.bAlert ? Config->LoseSightRadius : Config->SightRadius;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(RuinsSight),true,Guard);
         Params.AddIgnoredActor(Player);
@@ -196,16 +196,16 @@ int32 UReditusSightLayer::NativePaint(const FPaintArgs& Args,const FGeometry& G,
     FSlateWindowElementList& Out,int32 Layer,const FWidgetStyle& Style,bool bEnabled) const
 {
     auto* Map=Mini.Get();
-    auto* View=ObjectField<UMapViewComponent>(Map,TEXT("MapViewComp"));
-    if (!View) View=ObjectField<UMapViewComponent>(Map,TEXT("Map View Comp"));
-    if (!View && GetOwningPlayerPawn()) View=GetOwningPlayerPawn()->FindComponentByClass<UMapViewComponent>();
+    auto* MapView=ObjectField<UMapViewComponent>(Map,TEXT("MapViewComp"));
+    if (!MapView) MapView=ObjectField<UMapViewComponent>(Map,TEXT("Map View Comp"));
+    if (!MapView && GetOwningPlayerPawn()) MapView=GetOwningPlayerPawn()->FindComponentByClass<UMapViewComponent>();
     auto* Info=GetWorld() ? GetWorld()->GetSubsystem<UReditusRuinsMap>() : nullptr;
     const FVector2D Size=G.GetLocalSize();
-    if(!IsValid(View)||!Info||Size.GetMin()<4) return Layer;
-    const bool Circle=Flag(Map,TEXT("bIsCircular"));
+    if(!IsValid(MapView)||!Info||Size.GetMin()<4) return Layer;
+    const bool Circle=ReadRuinsFlag(Map,TEXT("bIsCircular"));
     auto Project=[&](const FVector& V){
         float X,Y;
-        View->GetViewCoordinates(V,Circle,X,Y);
+        MapView->GetViewCoordinates(V,Circle,X,Y);
         return FVector2D(X,Y)*Size;
     };
     const auto Paint=G.ToPaintGeometry();

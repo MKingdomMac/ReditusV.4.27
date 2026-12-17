@@ -4,6 +4,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "../../ReditusDamageCalculator.h"
+#include "../../ReditusCombatTuning.h"
 #include "../../ReditusBattleBridgeComponent.h"
 #include "../../ReditusDifficultyRules.h"
 #include "UObject/UObjectGlobals.h"
@@ -72,10 +73,16 @@ bool FReditusCombatMigrationCalculatorTest::RunTest(const FString& Parameters)
 	Request.DamageKind = EReditusDamageKind::Physical;
 	Request.Attack = 100;
 	Request.TargetDefense = 20;
-	Result = UReditusDamageCalculator::CalculateDamage(Request);
-	TestTrue(TEXT("Physical offense respects the configured 90-100% range"),
-		Result.RolledOffense >= 90 && Result.RolledOffense <= 100);
-	TestEqual(TEXT("Physical defense is subtracted once"), Result.FinalDamage, Result.RolledOffense - 20);
+	// With a base of 100, each point of percentage variance is one attack point.
+	const int32 Variance = FMath::Max(ReditusCombatTuning::MinimumAttackRollVariance,
+		ReditusCombatTuning::AttackRollVariancePercent);
+	for (int32 Sample = 0; Sample < 64; ++Sample)
+	{
+		Result = UReditusDamageCalculator::CalculateDamage(Request);
+		TestTrue(TEXT("Physical offense respects the configured symmetric variance"),
+			FMath::IsWithinInclusive(Result.RolledOffense, Request.Attack - Variance, Request.Attack + Variance));
+		TestEqual(TEXT("Physical defense is subtracted once"), Result.FinalDamage, Result.RolledOffense - Request.TargetDefense);
+	}
 
 	Request = MakeRequest();
 	Request.DamageKind = EReditusDamageKind::Healing;

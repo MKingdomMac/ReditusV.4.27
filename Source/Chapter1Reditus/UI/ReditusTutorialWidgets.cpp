@@ -40,7 +40,7 @@ namespace ReditusTutorialWidgets
         Texture->AddressY = TA_Clamp;
         Texture->LODGroup = TEXTUREGROUP_UI;
         FTexture2DMipMap& Mip = Texture->PlatformData->Mips[0];
-        FColor* Pixels = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+        FColor* Pixels = reinterpret_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
         if (Pixels)
         {
             for (int32 Index = 0; Index < Art.Width * Art.Height; ++Index)

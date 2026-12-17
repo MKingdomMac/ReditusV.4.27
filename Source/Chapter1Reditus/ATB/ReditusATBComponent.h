@@ -237,6 +237,7 @@ private:
     friend class FReditusATBConfusionTest;
     friend class FReditusCaveTest;
     friend class FReditusEscapeIntegrationTest;
+    friend class FReditusTrainingExitTest;
     friend class FReditusBridgeRescueTest;
     int32 EscapeHoldToken = INDEX_NONE;
     bool bEscapeChallengeHeld = false;
@@ -245,7 +246,7 @@ private:
     TUniquePtr<ReditusATBCore::Scheduler> Scheduler;
     int32 HoundTurns=0;
     void ChooseCaveAction(FReditusATBAction& Action) const;
-    void RegisterCaveUnit(AActor* Unit);
+    void InitializeEnemyAffinities(AActor* Unit);
     UPROPERTY(Transient) TMap<AActor*,int32> UnitIDs;
     UPROPERTY(Transient) TMap<AActor*,float> SpeedOverrides;
     UPROPERTY(Transient) TMap<AActor*,FReditusATBTimingEffectList> TimingEffects;

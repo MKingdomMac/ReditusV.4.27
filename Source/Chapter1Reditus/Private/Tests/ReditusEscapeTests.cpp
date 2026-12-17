@@ -6,12 +6,15 @@
 #include "../../ATB/ReditusATBComponent.h"
 #include "../../ReditusEnemyPhaseComponent.h"
 #include "../../Data/ReditusEnemyRows.h"
+#include "Components/Border.h"
+#include "Components/TextBlock.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
+#include "UObject/Script.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEscapeRulesTest,"Reditus.Escape.TimingAndInputs",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -122,6 +125,57 @@ bool FReditusEscapeIntegrationTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("Controller has its real encounter field"),Encounter && BattleField)) return false;
     BattleField->SetObjectPropertyValue_InContainer(Controller,Encounter);
     Presenter->HUD=NewObject<UReditusBattleHUDWidget>(Controller);
+    auto* NPCClass=LoadClass<AActor>(nullptr,TEXT("/Game/OverworldBlueprints/NPCs/MovingEnemyNpc/EnemyNPC.EnemyNPC_C"));
+    auto* Block=NPCClass ? FindFProperty<FBoolProperty>(NPCClass,TEXT("Can'tFleeFrom")) : nullptr;
+    if (!TestTrue(TEXT("Can't Flee From is optional and per NPC"),Block && Block->HasAnyPropertyFlags(CPF_Edit)
+        && !Block->HasAnyPropertyFlags(CPF_DisableEditOnInstance) && !Block->GetPropertyValue_InContainer(NPCClass->GetDefaultObject()))) return false;
+    auto* Allow=FindFProperty<FBoolProperty>(EncounterClass,TEXT("CanPlayerFlee"));
+    if (!TestNotNull(TEXT("Dynamic encounter carries the current NPC rule"),Allow)) return false;
+    auto* HUD=Presenter->HUD;
+    HUD->SetEscapePresenter(Presenter);
+    HUD->bAutoFocusCommandPanel=false;
+    if (!TestTrue(TEXT("Native HUD initializes"),HUD->Initialize())) return false;
+    HUD->BuildLayout();
+    FReditusBattleHUDUnit Ready;
+    Ready.Unit=Player; Ready.HP=100.f; Ready.bCanAct=true; Ready.bReadyForCommands=true;
+    Presenter->HUD->SetPartySnapshot({Ready});
+    Presenter->HUD->SetCommandsEnabled(true);
+    Allow->SetPropertyValue_InContainer(Encounter,false);
+    const auto RunCommand=EReditusHUDCommand::Run;
+    const FText Denied=NSLOCTEXT("ReditusHUD","RunBlocked","You can't flee from this battle.");
+    TestFalse(TEXT("Locked Run cannot execute"),HUD->CanExecuteCommand(RunCommand));
+    HUD->SetAlternateCommands(true);
+    HUD->MoveCommandSelection(-1,0);
+    if (!TestTrue(TEXT("Run stays selectable on the alternate panel"),HUD->Buttons.IsValidIndex(HUD->SelectedCommand)
+        && HUD->Buttons[HUD->SelectedCommand].Command==RunCommand && HUD->Buttons[HUD->SelectedCommand].Button->GetIsEnabled())) return false;
+    bool bRouted=false;
+    HUD->CommandRouter.BindLambda([&bRouted](AActor*,EReditusHUDCommand){bRouted=true;return true;});
+    const FText Earlier=FText::FromString(TEXT("Earlier battle notice"));
+    HUD->ShowBattleNotice(Earlier,3.f);
+    HUD->Buttons[HUD->SelectedCommand].Button->OnClicked.Broadcast();
+    TestTrue(TEXT("Blocked click immediately shows the battle banner"),HUD->NoticeFrame->GetVisibility()==ESlateVisibility::HitTestInvisible
+        && HUD->NoticeText->GetText().EqualTo(Denied));
+    HUD->AdvanceBattleNotices(1.f);
+    TestTrue(TEXT("Blocked command input is consumed"),HUD->RequestCommand(RunCommand));
+    HUD->AdvanceBattleNotices(1.25f);
+    TestTrue(TEXT("Retry extends the notice"),HUD->CurrentBattleNotice.EqualTo(Denied));
+    HUD->AdvanceBattleNotices(1.f);
+    TestTrue(TEXT("Earlier notice resumes without duplicate warnings"),HUD->CurrentBattleNotice.EqualTo(Earlier));
+    HUD->AdvanceBattleNotices(3.1f);
+    TestTrue(TEXT("Notice clears"),HUD->CurrentBattleNotice.IsEmpty());
+    TestFalse(TEXT("Blocked Run never reaches a command handler"),bRouted);
+    FReditusATBAction DeniedAction;
+    TestFalse(TEXT("Denied Run queues no action"),Clock->GetPendingAction(Player,DeniedAction));
+    TestTrue(TEXT("The character stays ready"),Clock->CanIssueCommands(Player));
+    HUD->SetAlternateCommands(false);
+    TestFalse(TEXT("Direct Run cannot bypass the NPC"),Presenter->StartEscapeAttempt(Player));
+    TestFalse(TEXT("Legacy Run cannot bypass the NPC"),Presenter->ExecuteLegacyCommand(Player,EReditusHUDCommand::Run));
+    TestFalse(TEXT("A denied attempt has no recovery penalty"),Presenter->IsEscapeInputLocked());
+    TestTrue(TEXT("A denied attempt still allows Attack"),Presenter->HUD->CanExecuteCommand(EReditusHUDCommand::Attack));
+    Allow->SetPropertyValue_InContainer(Encounter,true);
+    TestTrue(TEXT("The next normal NPC on the same battle restores Run"),Presenter->HUD->CanExecuteCommand(EReditusHUDCommand::Run));
+    TestTrue(TEXT("Normal Run reaches the command handler"),HUD->RequestCommand(RunCommand) && bRouted);
+    HUD->CommandRouter.Unbind();
     TestTrue(TEXT("Busy Run is handled as a notice"),Presenter->StartEscapeAttempt(Player));
     TestFalse(TEXT("Busy Run leaves reactions and commands unlocked"),Presenter->IsEscapeInputLocked());
     TestTrue(TEXT("Busy Run keeps the command owner ready"),Clock->GetUnitState(Player).Phase==EReditusATBPhase::Ready);
@@ -182,6 +236,103 @@ bool FReditusEscapeIntegrationTest::RunTest(const FString& Parameters)
     Clock->BeginEscapeRecovery(10.f); Clock->StopATB();
     TestEqual(TEXT("Battle exit clears recovery"),Clock->GetEscapeRecoveryRemaining(),0.f);
     TestFalse(TEXT("Battle exit releases challenge hold"),Clock->IsBattleClockPaused());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusTrainingExitTest,"Reditus.Escape.CampTraining",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FReditusTrainingExitTest::RunTest(const FString& Parameters)
+{
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+    auto Spawn=[World](const TCHAR* Path) -> AActor*
+    {
+        FActorSpawnParameters Params;
+        Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        auto* Type=LoadClass<AActor>(nullptr,Path);
+        return Type ? World->SpawnActor<AActor>(Type,FTransform::Identity,Params) : nullptr;
+    };
+    auto* Controller=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleController.BP_BattleController_C"));
+    auto* PC=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGPlayerController.BP_JRPGPlayerController_C"));
+    auto* Encounter=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_InteractionBattle.BP_InteractionBattle_C"));
+    auto* Player=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/PlayerUnits/BP_PlayerUnitBase.BP_PlayerUnitBase_C"));
+    auto* Dummy=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/RediitCamp/BP_BattleDummy.BP_BattleDummy_C"));
+    auto* Bucket=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/RediitCamp/BP_BucketOfBolts.BP_BucketOfBolts_C"));
+    if (!TestTrue(TEXT("Camp battle actors loaded"),Controller && PC && Encounter && Player && Dummy && Bucket)) return false;
+    auto* PCField=FindFProperty<FObjectPropertyBase>(Controller->GetClass(),TEXT("jRPGPlayerController"));
+    if (!TestTrue(TEXT("Battle controller accepts the camp player controller"),PCField && PC->IsA(PCField->PropertyClass))) return false;
+    PCField->SetObjectPropertyValue_InContainer(Controller,PC);
+    auto* Clock=Controller->FindComponentByClass<UReditusATBComponent>();
+    auto* Presenter=Controller->FindComponentByClass<UReditusBattleHUDPresenterComponent>();
+    auto* Roster=FindFProperty<FArrayProperty>(Encounter->GetClass(),TEXT("enemyUnits"));
+    auto* Current=FindFProperty<FObjectPropertyBase>(Controller->GetClass(),TEXT("currentBattle"));
+    auto* Owner=FindFProperty<FObjectPropertyBase>(Controller->GetClass(),TEXT("ATBCommandUnit"));
+    auto* Over=FindFProperty<FBoolProperty>(Controller->GetClass(),TEXT("isBattleOver"));
+    auto* Result=FindFProperty<FByteProperty>(Controller->GetClass(),TEXT("battleResult"));
+    if (!TestTrue(TEXT("Camp encounter has the expected battle state"),Clock && Presenter && Roster &&
+        CastField<FObjectPropertyBase>(Roster->Inner) && Current && Owner && Over && Result)) return false;
+    auto& Enemies=*Roster->ContainerPtrToValuePtr<TArray<AActor*>>(Encounter);
+    Current->SetObjectPropertyValue_InContainer(Controller,Encounter);
+    Owner->SetObjectPropertyValue_InContainer(Controller,Player);
+    FindFProperty<FIntProperty>(Player->GetClass(),TEXT("currentHP"))->SetPropertyValue_InContainer(Player,100);
+    Clock->Tuning.InitialGauge=1.f;
+    if (!TestTrue(TEXT("Training player registered"),Clock->RegisterUnit(Player,20.f))) return false;
+    Clock->bRunning=true;
+    ON_SCOPE_EXIT { Clock->StopATB(); };
+    Clock->Scheduler->Advance(0.0,ReditusATBCore::Settings());
+    const auto Work=Clock->Scheduler->Poll();
+    if (!TestTrue(TEXT("Player can act"),Work.Kind==ReditusATBCore::WorkKind::CycleStart)) return false;
+    Clock->Scheduler->CompleteStart(Work.Unit,Work.Cycle,true);
+
+    auto* HUD=NewObject<UReditusBattleHUDWidget>(Controller);
+    Presenter->HUD=HUD;
+    HUD->bAutoFocusCommandPanel=false;
+    HUD->SetEscapePresenter(Presenter);
+    if (!HUD->Initialize()) return false;
+    HUD->BuildLayout();
+    HUD->CommandRouter.BindUObject(Presenter,&UReditusBattleHUDPresenterComponent::HandleCommand);
+    HUD->OnMenuEntryChosen.AddUniqueDynamic(Presenter,&UReditusBattleHUDPresenterComponent::HandleNativeMenuChosen);
+    HUD->OnMenuCancelled.AddUniqueDynamic(Presenter,&UReditusBattleHUDPresenterComponent::HandleNativeMenuCancelled);
+    FReditusBattleHUDUnit Ready;
+    Ready.Unit=Player; Ready.HP=100.f; Ready.bCanAct=true; Ready.bReadyForCommands=true;
+    HUD->SetPartySnapshot({Ready});
+    HUD->SetCommandsEnabled(true);
+    Enemies={Bucket};
+    TestFalse(TEXT("Bucket of Bolts is not training"),Presenter->IsTrainingBattle());
+    Enemies={Dummy,Bucket};
+    TestFalse(TEXT("No training exit against a mixed group"),Presenter->IsTrainingBattle());
+    Enemies={Dummy};
+    HUD->SetAlternateCommands(true);
+    HUD->MoveCommandSelection(-1,0);
+    const auto Run=EReditusHUDCommand::Run;
+    if (!TestTrue(TEXT("Training action replaces Run"),HUD->Buttons.IsValidIndex(HUD->SelectedCommand) &&
+        HUD->Buttons[HUD->SelectedCommand].Command==Run &&
+        HUD->Buttons[HUD->SelectedCommand].Label->GetText().ToString()==TEXT("END TRAINING"))) return false;
+    HUD->Buttons[HUD->SelectedCommand].Button->OnClicked.Broadcast();
+    if (!TestTrue(TEXT("Two choices, keep training selected"),HUD->IsNativeListOpen() && HUD->MenuEntries.Num()==2 &&
+        HUD->SelectedMenuIndex==0 && HUD->MenuEntries[0].ID==TEXT("KeepTraining"))) return false;
+    HUD->ChooseSelectedMenuEntry();
+    TestTrue(TEXT("Keep training closes only the prompt"),!HUD->IsMenuOpen() && Clock->CanIssueCommands(Player) && !Over->GetPropertyValue_InContainer(Controller));
+    if (!TestTrue(TEXT("Reopen training prompt for Back"),HUD->RequestCommand(Run) && HUD->IsNativeListOpen())) return false;
+    HUD->CancelListMenu();
+    TestTrue(TEXT("Back returns to a ready character"),!HUD->IsMenuOpen() && !Presenter->NativeMenuOwner && Clock->CanIssueCommands(Player));
+    if (!TestTrue(TEXT("Prompt opens before encounter change"),HUD->RequestCommand(Run) && HUD->IsNativeListOpen())) return false;
+    Enemies={Bucket};
+    HUD->MoveMenuSelection(1,0);
+    HUD->ChooseSelectedMenuEntry();
+    TestFalse(TEXT("Stale confirmation cannot exit a new fight"),Over->GetPropertyValue_InContainer(Controller));
+    Enemies={Dummy};
+    if (!TestTrue(TEXT("Prompt reopens on dummy"),HUD->RequestCommand(Run) && HUD->IsNativeListOpen())) return false;
+    HUD->MoveMenuSelection(1,0);
+    if (!TestTrue(TEXT("Confirm selects End Training"),HUD->SelectedMenuIndex==1 && HUD->MenuEntries.IsValidIndex(1) &&
+        HUD->MenuEntries[1].ID==TEXT("EndTraining"))) return false;
+    FEditorScriptExecutionGuard Guard;
+    HUD->ChooseSelectedMenuEntry();
+    TestTrue(TEXT("Training concludes through the original non-victory result"),Over->GetPropertyValue_InContainer(Controller) &&
+        Result->GetPropertyValue_InContainer(Controller)==2);
+    FReditusATBAction Pending;
+    TestFalse(TEXT("No escape action, minigame or recovery"),HUD->IsMenuOpen() || Presenter->IsEscapeInputLocked() || Clock->GetPendingAction(Player,Pending));
     return true;
 }
 #endif

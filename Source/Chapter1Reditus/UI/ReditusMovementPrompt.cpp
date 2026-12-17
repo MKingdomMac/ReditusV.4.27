@@ -6,12 +6,14 @@
 #include "ReditusBattleHUDWidget.h"
 #include "ReditusTutorialPrivate.h"
 #include "Components/ActorComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/TimelineComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Actor.h"
@@ -294,11 +296,34 @@ void UReditusMovementPromptSubsystem::Initialize(FSubsystemCollectionBase& Colle
 {
     Super::Initialize(Collection);
     RegisterInputObserver();
+    FWorldDelegates::OnWorldInitializedActors.AddWeakLambda(this, [this](const UWorld::FActorsInitializedParams& Params)
+    {
+        UWorld* World = Params.World;
+        if (!World || !World->IsGameWorld() || World->GetGameInstance() != GetLocalPlayer()->GetGameInstance()) return;
+        DeferredTravelOverlaps.Reset();
+        if (UGameplayStatics::GetCurrentLevelName(World, true) != TEXT("BanditCave")) return;
+
+        // PlayerStart2 is inside the Barracks discovery trigger. On load a temporary
+        // pawn can overlap it before possession and restoration of the saved position.
+        // An in-game load can also spawn a second pawn on the following frame.
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (It->GetClass()->GetFName() != TEXT("BP_FastTravel_C")) continue;
+            TInlineComponentArray<UPrimitiveComponent*> Components(*It);
+            for (UPrimitiveComponent* Component : Components)
+            {
+                if (!Component->GetGenerateOverlapEvents()) continue;
+                DeferredTravelOverlaps.Add(Component);
+                Component->SetGenerateOverlapEvents(false);
+            }
+        }
+    });
     FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UReditusMovementPromptSubsystem::TickField);
 }
 
 void UReditusMovementPromptSubsystem::Deinitialize()
 {
+    FWorldDelegates::OnWorldInitializedActors.RemoveAll(this);
     FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
     ClosePromotion();
     EndFieldLesson();

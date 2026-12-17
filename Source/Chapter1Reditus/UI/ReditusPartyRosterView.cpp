@@ -1,4 +1,5 @@
 #include "ReditusPartyRosterView.h"
+#include "ReditusTechMasteryLibrary.h"
 #include "ReditusPartyCardSizing.h"
 #include "../Overworld/ReditusDefenseEncounter.h"
 
@@ -414,6 +415,82 @@ void UReditusPartyRosterView::ShowRecoveredCore(UObject* Controller, FName CoreI
     if (CoreItem.IsNone()) return;
     ReditusPartyRosterViewPrivate::Notice(Controller, NSLOCTEXT("ReditusParty", "Obtained", "Item Obtained"),
         FText::Format(NSLOCTEXT("ReditusParty", "ItemAmount", "{0} \u00D71"), GetCoreDisplayName(CoreItem)));
+}
+
+void UReditusPartyRosterView::AwardVictoryRobotCores(AActor* BattleController)
+{
+    using namespace ReditusPartyRosterViewPrivate;
+    UObject* Controller = ObjectValue(BattleController, TEXT("jRPGPlayerController"));
+    UObject* Battle = ObjectValue(BattleController, TEXT("currentBattle"));
+    if (!IsValid(Controller) || !IsValid(Battle)) return;
+
+    // Run once after XP and regular item grants, before the reward screen reads the drops.
+    // Check surviving participants, including robots missed by older level-up screens.
+    const auto* Units = FindFProperty<FArrayProperty>(Battle->GetClass(), TEXT("playerUnits"));
+    const auto* ActorField = Units ? CastField<FObjectPropertyBase>(Units->Inner) : nullptr;
+    const auto* Drops = MapProperty(Battle, TEXT("usableItemDrops"));
+    const auto* Roster = MapProperty(Controller, TEXT("PlayerUnitDataID"));
+    const auto* Record = Roster ? CastField<FStructProperty>(Roster->ValueProp) : nullptr;
+    const auto* Given = HasGivenCoreField(Roster);
+    const auto* HP = Record ? FindRowField<FIntProperty>(Record->Struct, TEXT("currentHP")) : nullptr;
+    const UDataTable* Members = Table(PartyMembersPath);
+    const auto* Core = Members ? FindRowField<FNameProperty>(Members->GetRowStruct(), TEXT("CoreDropID")) : nullptr;
+    if (!ActorField || !Drops || !CastField<FNameProperty>(Drops->KeyProp) || !CastField<FIntProperty>(Drops->ValueProp)
+        || !Given || !HP || !Core || !CastField<FNameProperty>(Roster->KeyProp)) return;
+
+    // Use the same stat calculation as the battle controller, with the real post-battle row.
+    UClass* Library = LoadClass<UObject>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGFunctionLibrary.BP_JRPGFunctionLibrary_C"));
+    UFunction* Stats = Library ? Library->FindFunctionByName(TEXT("GetPlayerUnitStatsFromID")) : nullptr;
+    UFunction* Grant = Controller->FindFunction(TEXT("AddUsableItemToInventory"));
+    if (!Stats || !Grant) return;
+    const auto* Character = FindFProperty<FNameProperty>(Stats, TEXT("CharacterID"));
+    const auto* Data = FindFProperty<FStructProperty>(Stats, TEXT("playerUnitData"));
+    const auto* Found = FindFProperty<FBoolProperty>(Stats, TEXT("Found"));
+    const auto* Level = FindFProperty<FIntProperty>(Stats, TEXT("level"));
+    const auto* Context = FindFProperty<FObjectPropertyBase>(Stats, TEXT("__WorldContext"));
+    const auto* Item = FindFProperty<FNameProperty>(Grant, TEXT("usableItem"));
+    const auto* Count = FindFProperty<FIntProperty>(Grant, TEXT("amount"));
+    if (!Character || !Data || Data->Struct != Record->Struct || !Found || !Level || !Item || !Count) return;
+
+    constexpr int32 CoreLevel = 3;
+    FScriptArrayHelper Participants(Units, Units->ContainerPtrToValuePtr<void>(Battle));
+    FScriptMapHelper Party(Roster, Roster->ContainerPtrToValuePtr<void>(Controller));
+    auto& Rewards = *Drops->ContainerPtrToValuePtr<TMap<FName, int32>>(Battle);
+    for (int32 Index = 0; Index < Participants.Num(); ++Index)
+    {
+        UObject* Unit = ActorField->GetObjectPropertyValue(Participants.GetRawPtr(Index));
+        if (!IsValid(Unit) || IntValue(Unit, TEXT("currentHP"), 0) <= 0) continue;
+        const auto* IDField = FindFProperty<FNameProperty>(Unit->GetClass(), TEXT("CharacterID"));
+        if (!IDField) continue;
+        const FName ID = IDField->GetPropertyValue_InContainer(Unit);
+        const uint8* Member = Row(Members, ID);
+        if (!IsRobot(Members, Member)) continue;
+        const uint8* Value = Party.FindValueFromHash(&ID);
+        if (!Value || HP->GetPropertyValue_InContainer(Value) <= 0 || Given->GetPropertyValue_InContainer(Value)) continue;
+        const FName CoreID = Core->GetPropertyValue_InContainer(Member);
+        if (!Row(Table(RobotCoresPath), CoreID) || !Row(Table(ItemsPath), CoreID)) continue;
+
+        FStructOnScope Query(Stats);
+        uint8* Args = Query.GetStructMemory();
+        Character->SetPropertyValue_InContainer(Args, ID);
+        Data->CopyCompleteValue(Data->ContainerPtrToValuePtr<void>(Args), Value);
+        if (Context) Context->SetObjectPropertyValue_InContainer(Args, Controller);
+        Library->GetDefaultObject()->ProcessEvent(Stats, Args);
+        if (!Found->GetPropertyValue_InContainer(Args) || Level->GetPropertyValue_InContainer(Args) < CoreLevel) continue;
+
+        const int32 Before = CoreCount(Controller, CoreID);
+        if (Before == MAX_int32 || Rewards.FindRef(CoreID) == MAX_int32) continue;
+        FStructOnScope Request(Grant);
+        Item->SetPropertyValue_InContainer(Request.GetStructMemory(), CoreID);
+        Count->SetPropertyValue_InContainer(Request.GetStructMemory(), 1);
+        Controller->ProcessEvent(Grant, Request.GetStructMemory());
+        if (!WasCoreAdded(Controller, CoreID, Before)) continue;
+
+        // The inventory event can reallocate maps. Reacquire the row before marking the one-time award.
+        if (uint8* Saved = Party.FindValueFromHash(&ID)) Given->SetPropertyValue_InContainer(Saved, true);
+        ++Rewards.FindOrAdd(CoreID);
+        UReditusTechMasteryLibrary::RecordCoreGift(Cast<AActor>(Battle), ID);
+    }
 }
 
 UObject* UReditusPartyRosterView::GetController(UUserWidget* Party)

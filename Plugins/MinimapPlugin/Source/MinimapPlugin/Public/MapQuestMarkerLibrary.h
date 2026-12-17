@@ -27,8 +27,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Quest Markers") bool EdgeMarkers = true;
     UTexture2D* Icon(bool MainQuest);
 private:
-    UPROPERTY(Transient) UTexture2D* GeneratedMain = nullptr;
-    UPROPERTY(Transient) UTexture2D* GeneratedSide = nullptr;
+    // Widgets and map components own these transient textures. The style lives
+    // on a class default object that can outlive the entire level in Shipping.
+    TWeakObjectPtr<UTexture2D> GeneratedMain;
+    TWeakObjectPtr<UTexture2D> GeneratedSide;
 };
 
 UCLASS()

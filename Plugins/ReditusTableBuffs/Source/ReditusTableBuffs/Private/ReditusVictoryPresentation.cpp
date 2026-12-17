@@ -9,6 +9,13 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
+#include "Components/Image.h"
+#include "Engine/Texture2D.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/PlayerInput.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
@@ -34,6 +41,16 @@
 struct FReditusResultsPresentation
 {
     FTimerHandle Timer;
+    TSharedPtr<IInputProcessor> CoreInput;
+
+    void ReleaseCoreInput()
+    {
+        if (CoreInput && FSlateApplication::IsInitialized())
+            FSlateApplication::Get().UnregisterInputPreProcessor(CoreInput);
+        CoreInput.Reset();
+    }
+
+    ~FReditusResultsPresentation() { ReleaseCoreInput(); }
     TWeakObjectPtr<UWorld> World;
     TWeakObjectPtr<AActor> StaticCamera;
     TWeakObjectPtr<UCameraComponent> Camera;
@@ -126,9 +143,9 @@ namespace ReditusVictoryPresentation
         constexpr float ZoomFactor = 0.84f;
         constexpr float BlendDuration = 0.45f;
 
-        UTextBlock* Label(UWidgetTree* Tree, const FSlateFontInfo& Font, const FText& Value, int32 Size, FLinearColor Color)
+        UTextBlock* Label(UWidgetTree* Tree, const FSlateFontInfo& Font, const FText& Value, int32 Size, FLinearColor Color, FName ID = NAME_None)
         {
-            auto* Text = Tree->ConstructWidget<UTextBlock>();
+            auto* Text = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), ID);
             FSlateFontInfo Sized = Font;
             Sized.Size = Size;
             Sized.OutlineSettings.OutlineSize = 0;
@@ -264,6 +281,120 @@ namespace ReditusVictoryPresentation
             return Panel;
         }
 
+        const FName SpeakerLabel(TEXT("ReditusCoreSpeaker"));
+        const FName PortraitLabel(TEXT("ReditusCorePortrait"));
+        const FName MessageLabel(TEXT("ReditusCoreMessage"));
+
+        // Victory normally advances on a timer while battle input is blocked.
+        // Only the gift dialogue needs a manual press before that normal exit path.
+        template<typename Predicate>
+        bool MatchesInteract(APlayerController* Player, Predicate Matches)
+        {
+            if (!IsValid(Player) || !Player->PlayerInput) return false;
+            // Dialogue also accepts Space and Enter. Use the player's live Interact bindings for both devices.
+            if (Matches(EKeys::SpaceBar) || Matches(EKeys::Enter)) return true;
+            for (const auto& Binding : Player->PlayerInput->GetKeysForAction(TEXT("Interact")))
+                if (Matches(Binding.Key)) return true;
+            return false;
+        }
+
+        bool ConfirmGift(UUserWidget* Widget)
+        {
+            auto* Confirm = Widget->FindFunction(TEXT("MenuConfirm"));
+            if (!Confirm || Confirm->NumParms) return false;
+            Widget->ProcessEvent(Confirm, nullptr);
+            return true;
+        }
+
+        class FGiftConfirm final : public IInputProcessor
+        {
+            TWeakObjectPtr<UUserWidget> Screen;
+        public:
+            explicit FGiftConfirm(UUserWidget* Widget) : Screen(Widget) {}
+            virtual void Tick(float, FSlateApplication&, TSharedRef<ICursor>) override {}
+            virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
+            {
+                UUserWidget* Widget = Screen.Get();
+                if (!Widget || !Widget->IsInViewport() || !Widget->IsVisible()) return false;
+                auto* Player = Widget->GetOwningPlayer();
+                if (!Player) Player = Widget->GetWorld()->GetFirstPlayerController();
+                if (!MatchesInteract(Player, [&](const FKey& Key) { return Event.GetKey() == Key; })) return false;
+                if (Widget->GetWorld()->WorldType == EWorldType::PIE)
+                {
+                    const auto* View = Widget->GetWorld()->GetGameViewport();
+                    if (!Widget->HasUserFocus(Player) && !Widget->HasUserFocusedDescendants(Player)
+                        && (!View || !View->Viewport || !View->Viewport->HasFocus())) return false;
+                }
+                return Event.IsRepeat() || ConfirmGift(Widget);
+            }
+        };
+
+        void SetSpeakerPortrait(UImage* Image, const FReditusCoreSpeaker& Speaker)
+        {
+            auto* Texture = Speaker.Portrait.Get();
+            Image->SetBrushFromTexture(Texture, true);
+            Image->GetParent()->SetVisibility(Texture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        }
+
+        FText CoreSpeaker(const FReditusEncounterMastery& Encounter)
+        {
+            const FText& Name = Encounter.CoreSpeakers[Encounter.CoreSpeakerIndex].Name;
+            if (Encounter.CoreSpeakers.Num() == 1) return Name;
+            return FText::Format(NSLOCTEXT("ReditusVictory", "RobotNumber", "{0}   {1}/{2}"), Name,
+                FText::AsNumber(Encounter.CoreSpeakerIndex + 1), FText::AsNumber(Encounter.CoreSpeakers.Num()));
+        }
+
+        void AddCoreDialogue(UWidgetTree* Tree, UCanvasPanel* Canvas, const FSlateFontInfo& Font, const FReditusEncounterMastery& Encounter)
+        {
+            if (!Canvas || !Encounter.CoreSpeakers.IsValidIndex(Encounter.CoreSpeakerIndex)) return;
+
+            // Keep the left-hand rewards (ending at 45%) and their confirm input unobstructed.
+            auto* Frame = Tree->ConstructWidget<UScaleBox>();
+            Frame->SetVisibility(ESlateVisibility::HitTestInvisible);
+            Frame->SetStretch(EStretch::ScaleToFit);
+            Frame->SetStretchDirection(EStretchDirection::DownOnly);
+            auto* Placement = Canvas->AddChildToCanvas(Frame);
+            Placement->SetAnchors(FAnchors(0.50f, 0.75f, 0.945f, 0.94f));
+            Placement->SetOffsets(FMargin(0.f));
+            Placement->SetZOrder(20);
+
+            auto* Size = Tree->ConstructWidget<USizeBox>();
+            Size->SetWidthOverride(710.f);
+            auto* Fit = CastChecked<UScaleBoxSlot>(Frame->AddChild(Size));
+            Fit->SetHorizontalAlignment(HAlign_Right);
+            Fit->SetVerticalAlignment(VAlign_Bottom);
+            auto* Box = Tree->ConstructWidget<UBorder>();
+            Size->SetContent(Box);
+            Box->SetBrushColor(PanelColor);
+            Box->SetPadding(FMargin(22.f, 15.f));
+            auto* Row = Tree->ConstructWidget<UHorizontalBox>();
+            Box->SetContent(Row);
+            auto* Avatar = Tree->ConstructWidget<USizeBox>();
+            Avatar->SetWidthOverride(112.f);
+            Avatar->SetHeightOverride(112.f);
+            auto* Art = Tree->ConstructWidget<UScaleBox>();
+            Art->SetStretch(EStretch::ScaleToFit);
+            Avatar->SetContent(Art);
+            auto* Face = Tree->ConstructWidget<UImage>(UImage::StaticClass(), PortraitLabel);
+            Art->AddChild(Face);
+            auto* PortraitSlot = Row->AddChildToHorizontalBox(Avatar);
+            PortraitSlot->SetPadding(FMargin(0.f, 0.f, 18.f, 0.f));
+            PortraitSlot->SetVerticalAlignment(VAlign_Center);
+            SetSpeakerPortrait(Face, Encounter.CoreSpeakers[Encounter.CoreSpeakerIndex]);
+            auto* Lines = Tree->ConstructWidget<UVerticalBox>();
+            auto* Words = Row->AddChildToHorizontalBox(Lines);
+            Words->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+            Words->SetVerticalAlignment(VAlign_Center);
+            Rule(Tree, Lines, Brass, 2.f, FMargin(0.f, 0.f, 0.f, 7.f));
+            auto* Name = Label(Tree, Font, CoreSpeaker(Encounter), 20, PaleGold, SpeakerLabel);
+            Name->SetAutoWrapText(true);
+            Lines->AddChildToVerticalBox(Name)->SetPadding(FMargin(0.f, 0.f, 0.f, 5.f));
+            auto* Line = Label(Tree, Font, Encounter.CoreSpeakers[Encounter.CoreSpeakerIndex].Message,
+                20, Ivory, MessageLabel);
+            Line->SetAutoWrapText(true);
+            Lines->AddChildToVerticalBox(Line);
+        }
+
         UVerticalBox* ScrollableResults(UWidgetTree* Tree, UVerticalBox* Column)
         {
             auto* Scroll = Tree->ConstructWidget<UScrollBox>();
@@ -273,7 +404,8 @@ namespace ReditusVictoryPresentation
             return Results;
         }
 
-        void AddFooter(UWidgetTree* Tree, UVerticalBox* Column, const FSlateFontInfo& Font, UWidget* ContinueButton = nullptr)
+        void AddFooter(UWidgetTree* Tree, UVerticalBox* Column, const FSlateFontInfo& Font,
+            UWidget* ContinueButton = nullptr, bool bCoreGift = false)
         {
             Rule(Tree, Column, Brass, 1.f, FMargin(0.f, 10.f, 0.f, 7.f));
             if (ContinueButton)
@@ -283,8 +415,9 @@ namespace ReditusVictoryPresentation
                 if (ContinueButton->GetVisibility() != ESlateVisibility::Collapsed &&
                     ContinueButton->GetVisibility() != ESlateVisibility::Hidden) return;
             }
-            Column->AddChildToVerticalBox(Label(Tree, Font, NSLOCTEXT("ReditusVictory", "Continue", "Confirm to continue"),
-                14, Slate))->SetHorizontalAlignment(HAlign_Right);
+            const auto Hint = bCoreGift ? NSLOCTEXT("ReditusVictory", "Interact", "Interact to continue")
+                : NSLOCTEXT("ReditusVictory", "Continue", "Confirm to continue");
+            Column->AddChildToVerticalBox(Label(Tree, Font, Hint, 14, Slate))->SetHorizontalAlignment(HAlign_Right);
         }
 
         void HideOldLayout(const FResultsPanel& Panel, const UWidget* MovedList, const UWidget* MovedButton = nullptr)
@@ -352,6 +485,7 @@ namespace ReditusVictoryPresentation
         {
             if (!Presentation.bRunning) return;
             Presentation.bRunning = false;
+            Presentation.ReleaseCoreInput();
             FWorldDelegates::OnWorldPostActorTick.Remove(Presentation.AfterCamera);
             Presentation.ReleaseSprites();
             if (auto* Camera = Presentation.Camera.Get())
@@ -377,6 +511,16 @@ namespace ReditusVictoryPresentation
                 return;
             }
 
+            // Some gameplay input goes directly to the controller without a Slate key event.
+            if (Presentation.CoreInput && Screen->IsVisible())
+            {
+                auto* Player = Presentation.Player.Get();
+                if (MatchesInteract(Player, [Player](const FKey& Key) { return Player->WasInputKeyJustPressed(Key); }))
+                {
+                    ConfirmGift(Screen);
+                    return;
+                }
+            }
             const float Now = World->GetTimeSeconds();
             if (auto* Panel = Presentation.Panel.Get())
             {
@@ -443,9 +587,28 @@ namespace ReditusVictoryPresentation
             Drops->RemoveFromParent();
             Results->AddChildToVerticalBox(Drops);
         }
-        AddFooter(Tree, Column, Font);
+        AddFooter(Tree, Column, Font, nullptr, Mastery && Mastery->CoreSpeakers.Num() > 0);
         HideOldLayout(Panel, bHasDrops ? Drops : nullptr);
+        if (Mastery) AddCoreDialogue(Tree, Cast<UCanvasPanel>(Panel.Sheet->GetParent()), Font, *Mastery);
         return Panel.Sheet;
+    }
+
+    bool AdvanceCoreDialogue(UUserWidget* Widget, FReditusEncounterMastery& Encounter)
+    {
+        if (!Widget || !Widget->WidgetTree || !Encounter.CoreSpeakers.IsValidIndex(Encounter.CoreSpeakerIndex)) return false;
+        // The player delegate and multiple presentation timer ticks can report the same press.
+        if (Encounter.LastCoreConfirmFrame == GFrameCounter) return true;
+        Encounter.LastCoreConfirmFrame = GFrameCounter;
+        if (!Encounter.CoreSpeakers.IsValidIndex(Encounter.CoreSpeakerIndex + 1)) return false;
+        auto* Name = Cast<UTextBlock>(Widget->WidgetTree->FindWidget(SpeakerLabel));
+        if (!Name) return false;
+        ++Encounter.CoreSpeakerIndex;
+        Name->SetText(CoreSpeaker(Encounter));
+        if (auto* Line = Cast<UTextBlock>(Widget->WidgetTree->FindWidget(MessageLabel)))
+            Line->SetText(Encounter.CoreSpeakers[Encounter.CoreSpeakerIndex].Message);
+        if (auto* Portrait = Cast<UImage>(Widget->WidgetTree->FindWidget(PortraitLabel)))
+            SetSpeakerPortrait(Portrait, Encounter.CoreSpeakers[Encounter.CoreSpeakerIndex]);
+        return true;
     }
 
     UWidget* BuildLevelUp(UUserWidget* Widget, const FReditusLevelUpChanges& Changes)
@@ -599,6 +762,12 @@ namespace ReditusVictoryPresentation
 
         if (Active->Screen.Get() == Widget) return;
         if (auto* Previous = Active->Panel.Get()) Previous->SetVisibility(ESlateVisibility::Collapsed);
+        Active->ReleaseCoreInput();
+        if (UReditusTechMasteryLibrary::HasCoreDialogue(Widget) && FSlateApplication::IsInitialized())
+        {
+            Active->CoreInput = MakeShared<FGiftConfirm>(Widget);
+            FSlateApplication::Get().RegisterInputPreProcessor(Active->CoreInput, 0);
+        }
         Active->Screen = Widget;
         Active->Panel = Panel;
         Active->PanelStartTime = Now;

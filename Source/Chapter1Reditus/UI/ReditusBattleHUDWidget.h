@@ -201,6 +201,11 @@ protected:
     virtual FReply NativeOnMouseWheel(const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
+    friend class FReditusEscapeIntegrationTest;
+    friend class FReditusTrainingExitTest;
+    bool CanSelectCommand(EReditusHUDCommand Command) const;
+    bool IsRunBlocked() const;
+    void DisplayBattleNotice(const FText& Message, float Seconds);
     UPROPERTY(Transient) UBorder* NoticeFrame = nullptr;
     UPROPERTY(Transient) UTextBlock* NoticeText = nullptr;
     struct FNotice { FText Message; float Seconds; };

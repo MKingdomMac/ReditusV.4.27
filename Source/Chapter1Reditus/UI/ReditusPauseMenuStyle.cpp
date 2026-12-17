@@ -129,7 +129,7 @@ namespace ReditusPauseMenuStylePrivate
         Texture->AddressX = TA_Clamp;
         Texture->AddressY = TA_Clamp;
         auto& Mip = Texture->PlatformData->Mips[0];
-        auto* Pixels = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+        auto* Pixels = reinterpret_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
         if (!Pixels)
         {
             Mip.BulkData.Unlock();

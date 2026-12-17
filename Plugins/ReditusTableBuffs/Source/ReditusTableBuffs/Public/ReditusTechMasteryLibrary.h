@@ -43,11 +43,21 @@ struct FReditusVictoryTechProgress
     int32 Required;
 };
 
+struct FReditusCoreSpeaker
+{
+    FText Name;
+    FText Message;
+    TWeakObjectPtr<class UTexture2D> Portrait;
+};
+
 struct FReditusEncounterMastery
 {
     int32 Reward = 1;
     bool bAwarded = false;
     bool bAnyProgress = false;
+    TArray<FReditusCoreSpeaker> CoreSpeakers;
+    int32 CoreSpeakerIndex = 0;
+    uint64 LastCoreConfirmFrame = MAX_uint64;
     TArray<FText> Learned;
     TArray<FReditusVictoryTechProgress> Progress;
     TMap<FName, int32> PreAwardExperience;
@@ -78,6 +88,14 @@ public:
 
     UFUNCTION(BlueprintCallable, Category="Reditus|Tech Mastery")
     static void AwardVictoryMastery(AActor* BattleController);
+
+    static void RecordCoreGift(AActor* Battle, FName RobotID);
+
+    UFUNCTION(BlueprintCallable, Category="Reditus|Battle Rewards")
+    static bool AdvanceCoreDialogue(UObject* VictoryWidget);
+
+    UFUNCTION(BlueprintPure, Category="Reditus|Battle Rewards")
+    static bool HasCoreDialogue(UObject* VictoryWidget);
 
     UFUNCTION(BlueprintCallable, Category="Reditus|Tech Mastery")
     static void AppendLearnedTechs(UObject* SkillOwner);

@@ -35,15 +35,26 @@ FReditusEscapeView UReditusBattleHUDPresenterComponent::GetEscapeView() const
 bool UReditusBattleHUDPresenterComponent::IsEscapeInputLocked() const
 { return EscapeChallenge.IsBusy() || GetEscapeView().RecoveryRemaining>0.f; }
 
+bool UReditusBattleHUDPresenterComponent::IsRunBlocked() const
+{
+    APlayerController* Controller=Player ? Player : UGameplayStatics::GetPlayerController(this,0);
+    if (EscapeFlag(Controller,TEXT("Can'tFlee"))) return true;
+
+    // Dynamic encounters are shared. StartBattle replaces this value on each
+    // entry, before the roaming NPC disappears. Other battles have no override.
+    UObject* Encounter=EscapeObject(GetOwner(),TEXT("currentBattle"));
+    const auto* Allow=IsValid(Encounter) ? FindFProperty<FBoolProperty>(Encounter->GetClass(),TEXT("CanPlayerFlee")) : nullptr;
+    return Allow && !Allow->GetPropertyValue_InContainer(Encounter);
+}
+
 bool UReditusBattleHUDPresenterComponent::StartEscapeAttempt(AActor* Unit)
 {
     auto* Clock=EscapeClock(this);
     AActor* Encounter=Cast<AActor>(EscapeObject(GetOwner(),TEXT("currentBattle")));
     UFunction* Flee=IsValid(Encounter) ? Encounter->FindFunction(TEXT("Flee")) : nullptr;
-    APlayerController* Controller=Player ? Player : UGameplayStatics::GetPlayerController(this,0);
     if (!EscapeSettings.bEnabled || !IsValid(HUD) || IsEscapeInputLocked() || !Clock ||
         !Clock->CanIssueCommands(Unit) || !Flee || Flee->NumParms!=0 ||
-        EscapeFlag(Controller,TEXT("Can'tFlee")) || EscapeFlag(GetOwner(),TEXT("isBattleOver")))
+        IsRunBlocked() || IsTrainingBattle() || EscapeFlag(GetOwner(),TEXT("isBattleOver")))
     {
         LastRouteStatus=TEXT("Escape unavailable: encounter rule, unit readiness, or active recovery.");
         return false;
@@ -92,7 +103,7 @@ void UReditusBattleHUDPresenterComponent::TickEscape()
     if (EscapeChallenge.IsBusy())
     {
         FReditusATBAction Action;
-        if (!Clock || !Clock->IsATBRunning() || !IsValid(EscapeOwner.Get()) ||
+        if (!Clock || !Clock->IsATBRunning() || !IsValid(EscapeOwner.Get()) || IsRunBlocked() ||
             EscapeObject(GetOwner(),TEXT("currentBattle"))!=EscapeEncounter.Get() ||
             !Clock->GetPendingAction(EscapeOwner.Get(),Action) || Action.ActionToken!=EscapeActionToken)
         {
@@ -120,7 +131,7 @@ void UReditusBattleHUDPresenterComponent::ResolveEscapeResult()
     EscapeActionToken=INDEX_NONE; EscapeOwner.Reset(); EscapeEncounter.Reset(); EscapeHeldKey=FKey();
     if (!Clock) return;
     Clock->ReleaseEscapeChallenge(Token);
-    UFunction* Flee=bSuccess && IsValid(Encounter) ? Encounter->FindFunction(TEXT("Flee")) : nullptr;
+    UFunction* Flee=bSuccess && IsValid(Encounter) && !IsRunBlocked() ? Encounter->FindFunction(TEXT("Flee")) : nullptr;
     const bool bCanFlee=Flee && Flee->NumParms==0;
     if (!bCanFlee)
     {

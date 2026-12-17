@@ -41,6 +41,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Battle HUD|Escape") FReditusEscapeSettings EscapeSettings;
     UFUNCTION(BlueprintPure, Category="Battle HUD|Escape") FReditusEscapeView GetEscapeView() const;
     UFUNCTION(BlueprintPure, Category="Battle HUD|Escape") bool IsEscapeInputLocked() const;
+    /** Combines scripted restrictions with the NPC that started the current encounter. */
+    bool IsRunBlocked() const;
+    bool IsTrainingBattle() const;
     /** These routes are also available to custom Blueprint input adapters. */
     UFUNCTION(BlueprintCallable, Category="Battle HUD|Escape") bool HandleEscapeButton(FKey Key, bool bPressed, bool bRepeat = false);
     UFUNCTION(BlueprintCallable, Category="Battle HUD|Escape") bool HandleEscapeAxis(FKey Key, float Value);
@@ -111,6 +114,7 @@ public:
 private:
     float LegacyHUDRefreshElapsed = 0.f;
     friend class FReditusEscapeIntegrationTest;
+    friend class FReditusTrainingExitTest;
     FReditusEscapeChallenge EscapeChallenge;
     TWeakObjectPtr<AActor> EscapeOwner;
     TWeakObjectPtr<AActor> EscapeEncounter;
@@ -214,6 +218,10 @@ private:
     void RefreshNativeMenuEntries(bool bOpen);
     bool IsBattleMoveUnlocked(AActor* Unit,FName MoveID,bool bOverdrive) const;
     void ClearNativeMenu();
+    bool IsNativeOnlyMenu() const;
+    bool OpenTrainingMenu(AActor* Unit);
+    void ChooseTrainingOption(AActor* Unit, FName EntryID);
+    TWeakObjectPtr<AActor> TrainingEncounter;
     bool BeginATBListTargeting(AActor* Unit,FName ID,EReditusHUDCommand Command);
     bool SubmitATBListAction(AActor* Unit,FName ID,EReditusHUDCommand Command,UClass* LegacyClass,
         const TArray<AActor*>& TargetUnits,FName TargetMode);
