@@ -1,6 +1,9 @@
 #include "CoreMinimal.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../Presentation/ReditusAmpPresentationRules.h"
+#include "../../Presentation/ReditusAmpSpriteMask.h"
+#include "PaperFlipbookComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "../../Presentation/ReditusAmpPresentationComponent.h"
 #include "../../ATB/ReditusATBComponent.h"
 #include "Misc/AutomationTest.h"
@@ -82,9 +85,35 @@ bool FReditusAmpActionCameraTest::RunTest(const FString&)
     }
     const auto* Defaults=GetDefault<UReditusAmpPresentationComponent>();
     TestTrue(TEXT("Level-two shift is subtler than the level-three orbit"),Defaults->Level2OrbitDegrees<Defaults->OrbitDegrees);
-    TestEqual(TEXT("No exposure cut compounds sprite darkening"),Defaults->ExposureReductionStops,0.f);
-    TestTrue(TEXT("Default combined dimming retains at least half the original lit value"),
-        (1.f-Defaults->WorldDimming)*(1.f-Defaults->EnvironmentLightDimming)>=.5f);
+    TestTrue(TEXT("AMP still dims the arena lights"),Defaults->DimEnvironmentLights && Defaults->EnvironmentLightDimming>0.f);
+    TestTrue(TEXT("Full AMP darkens the background"),BackdropDimming(Defaults->WorldDimming,Defaults->ExposureReductionStops)>.6f);
+    TestEqual(TEXT("Zero leaves the background alone"),BackdropDimming(0.f,0.f),0.f);
+    TestEqual(TEXT("Each stop halves the remaining background light"),BackdropDimming(.5f,1.f),.75f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusAmpMaskTest,"Reditus.Presentation.AmpSpriteMask",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusAmpMaskTest::RunTest(const FString&)
+{
+    using namespace ReditusAmpPresentation;
+    auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Reditus/AMP/M_AMPBackdrop.M_AMPBackdrop"));
+    if (!TestNotNull(TEXT("Backdrop material available"),Material)) return false;
+    float Value=-1.f;
+    TestTrue(TEXT("Neutral at blend start"),Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("BackdropDimming")),Value) && Value==0.f);
+    TestTrue(TEXT("Stencil ID matches the material"),Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("CombatantStencil")),Value) && Value==FSpriteMask::Stencil);
+    auto* Player=NewObject<UPaperFlipbookComponent>();
+    auto* Enemy=NewObject<UPaperFlipbookComponent>();
+    Enemy->SetRenderCustomDepth(true);
+    Enemy->SetCustomDepthStencilValue(8);
+    Enemy->SetCustomDepthStencilWriteMask(ERendererStencilMask::ERSM_8);
+    FSpriteMask Mask;
+    Mask.Include(Player); Mask.Include(Enemy); Mask.Include(Enemy);
+    TestTrue(TEXT("Both sides are protected"),Player->bRenderCustomDepth && Player->CustomDepthStencilValue==FSpriteMask::Stencil && Enemy->CustomDepthStencilValue==FSpriteMask::Stencil);
+    Mask.Restore(); Mask.Restore();
+    TestTrue(TEXT("Clean up after the effect"),!Mask.HasSprites() && !Player->bRenderCustomDepth && Player->CustomDepthStencilValue==0);
+    TestTrue(TEXT("Prior stencil restored"),Enemy->bRenderCustomDepth && Enemy->CustomDepthStencilValue==8 && Enemy->CustomDepthStencilWriteMask==ERendererStencilMask::ERSM_8);
     return true;
 }
 

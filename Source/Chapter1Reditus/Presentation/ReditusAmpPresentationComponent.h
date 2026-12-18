@@ -33,10 +33,12 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation") bool Enabled=true;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="0",ClampMax="0.85")) float WorldDimming=0.18f;
+    /** Fraction of background light removed at AMP 3. The visible battle sprites keep their colors. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="0",ClampMax="0.95")) float WorldDimming=0.78f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="1",ClampMax="12")) float ParticleBrightness=7.f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting") bool DimEnvironmentLights=true;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="0",ClampMax="0.9")) float EnvironmentLightDimming=0.35f;
+    /** Additional exposure reduction for the background only. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="0",ClampMax="3")) float ExposureReductionStops=0.f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Lighting",meta=(ClampMin="0",ClampMax="5")) float AmpBloomIntensity=2.f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="AMP Presentation|Particles",meta=(ClampMin="0",ClampMax="1")) float ParticleScaleBoost=0.3f;

@@ -1,5 +1,6 @@
 #include "ReditusAmpPresentationComponent.h"
 #include "ReditusAmpPresentationRules.h"
+#include "ReditusAmpSpriteMask.h"
 #include "ReditusBattleFocusRules.h"
 #include "PaperFlipbookComponent.h"
 #include "PaperSpriteComponent.h"
@@ -16,6 +17,7 @@
 #include "Engine/World.h"
 #include "Engine/GameViewportClient.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -111,6 +113,8 @@ struct FReditusAmpPresentationState
     }
 
     TArray<FSpriteFrame> Sprites;
+    ReditusAmpPresentation::FSpriteMask SpriteMask;
+    TWeakObjectPtr<UMaterialInstanceDynamic> Backdrop;
     TArray<FParticleFrame> Particles;
     TArray<FEnvironmentLightFrame> EnvironmentLights;
     bool HaveEnvironmentLights=false;
@@ -258,19 +262,11 @@ bool UReditusAmpPresentationComponent::ApplyCamera(FMinimalViewInfo& POV)
     }
     State->CameraYaw=POV.Rotation.Yaw;
     }
-    // A camera with its own gain/bloom overrides must not cancel the world AMP grade.
-    if (POV.PostProcessSettings.bOverride_ColorGain)
-    {
-        const float Gain=1.f-FMath::Clamp(WorldDimming,0.f,0.85f)*PresentationAmount;
-        POV.PostProcessSettings.ColorGain.X*=Gain;
-        POV.PostProcessSettings.ColorGain.Y*=Gain;
-        POV.PostProcessSettings.ColorGain.Z*=Gain;
-    }
+    // The backdrop material handles the dimming before translucency. Keep
+    // the camera's gain and exposure intact for combatants and spell effects.
     if (POV.PostProcessSettings.bOverride_BloomIntensity)
         POV.PostProcessSettings.BloomIntensity=FMath::Lerp(POV.PostProcessSettings.BloomIntensity,
             FMath::Max(POV.PostProcessSettings.BloomIntensity,AmpBloomIntensity),PresentationAmount);
-    if (POV.PostProcessSettings.bOverride_AutoExposureBias)
-        POV.PostProcessSettings.AutoExposureBias-=FMath::Clamp(ExposureReductionStops,0.f,3.f)*PresentationAmount;
     return true;
 }
 
@@ -335,6 +331,7 @@ void UReditusAmpPresentationComponent::RestoreCameraVisuals()
 
 void UReditusAmpPresentationComponent::RestoreVisuals()
 {
+    if (State.IsValid()) State->SpriteMask.Restore();
     RestoreCameraVisuals(); RestoreParticles(); RestoreEnvironmentLights();
 }
 
@@ -479,17 +476,42 @@ void UReditusAmpPresentationComponent::TickComponent(float DeltaTime,ELevelTick 
     {
         WorldGrade=NewObject<UPostProcessComponent>(GetOwner(),NAME_None,RF_Transient);
         WorldGrade->bUnbound=true; WorldGrade->Priority=100.f;
-        WorldGrade->Settings.bOverride_ColorGain=true;
         WorldGrade->Settings.bOverride_BloomIntensity=true;
-        WorldGrade->Settings.bOverride_AutoExposureBias=true;
+        if (auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Reditus/AMP/M_AMPBackdrop.M_AMPBackdrop")))
+        {
+            if (auto* Backdrop=UMaterialInstanceDynamic::Create(Material,WorldGrade))
+            {
+                State->Backdrop=Backdrop;
+                Backdrop->SetScalarParameterValue(TEXT("CombatantStencil"),ReditusAmpPresentation::FSpriteMask::Stencil);
+                WorldGrade->Settings.WeightedBlendables.Array.Emplace(1.f,Backdrop);
+            }
+        }
         GetOwner()->AddInstanceComponent(WorldGrade); WorldGrade->RegisterComponent();
     }
-    const float Gain=1.f-FMath::Clamp(WorldDimming,0.f,0.85f)*PresentationAmount;
-    const float FullGain=1.f-FMath::Clamp(WorldDimming,0.f,0.85f);
-    WorldGrade->Settings.ColorGain=FVector4(FullGain,FullGain,FullGain,1.f);
     WorldGrade->Settings.BloomIntensity=FMath::Max(0.f,AmpBloomIntensity);
-    WorldGrade->Settings.AutoExposureBias=-FMath::Clamp(ExposureReductionStops,0.f,3.f);
     WorldGrade->BlendWeight=PresentationAmount;
+
+    // BlendWeight already eases the material from its neutral default. Applying
+    // the envelope to its scalar too would dim twice as slowly at low tiers.
+    const float Dimming=ReditusAmpPresentation::BackdropDimming(WorldDimming,ExposureReductionStops);
+    static const auto* CustomDepth=IConsoleManager::Get().FindConsoleVariable(TEXT("r.CustomDepth"));
+    if (PresentationAmount>0.f && Dimming>0.f && State->Backdrop.IsValid() && CustomDepth && CustomDepth->GetInt()==3)
+    {
+        auto IncludeUnit=[this](AActor* Unit)
+        {
+            if (!IsValid(Unit) || Unit->IsHidden()) return;
+            TInlineComponentArray<UPrimitiveComponent*> Parts(Unit);
+            for (auto* Part:Parts)
+                if (Part->IsRegistered() && Part->IsVisible() && !Part->bHiddenInGame &&
+                    (Part->IsA<UPaperFlipbookComponent>() || Part->IsA<UPaperSpriteComponent>()))
+                    State->SpriteMask.Include(Part);
+        };
+        for (const auto& Unit:Units) IncludeUnit(Unit.Unit);
+        for (const auto& Unit:FocusCombatants) IncludeUnit(Unit.Get());
+    }
+    else State->SpriteMask.Restore();
+    if (auto* Backdrop=State->Backdrop.Get())
+        Backdrop->SetScalarParameterValue(TEXT("BackdropDimming"),State->SpriteMask.HasSprites() ? Dimming : 0.f);
     UpdateEnvironmentLights(PresentationAmount);
     if (!IsValid(FocusLight))
     {
@@ -573,8 +595,7 @@ void UReditusAmpPresentationComponent::TickComponent(float DeltaTime,ELevelTick 
         }
         State->Particles.Add(MoveTemp(Frame));
     }
-    // Compensate for the scene grade so each AMP tier still gets brighter.
-    const float Brightness=FMath::Lerp(1.f,FMath::Clamp(ParticleBrightness,1.f,12.f),FMath::Pow(AuraAmount,1.25f))/FMath::Max(0.15f,Gain);
+    const float Brightness=FMath::Lerp(1.f,FMath::Clamp(ParticleBrightness,1.f,12.f),FMath::Pow(AuraAmount,1.25f));
     for (auto* MID:ParticleMaterials) if (IsValid(MID)) MID->SetScalarParameterValue(BrightnessParameter,Brightness);
     for (auto& Frame:State->Particles) if (Frame.Particle.IsValid())
     {

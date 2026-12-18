@@ -4,6 +4,13 @@
 
 namespace ReditusAmpPresentation
 {
+    // Both designer controls apply to the background in linear HDR. Never
+    // override the arena's exposure or color gain, which would tint sprites too.
+    inline float BackdropDimming(float Dimming, float ExposureStops)
+    {
+        return 1.f - (1.f - FMath::Clamp(Dimming, 0.f, .95f)) * FMath::Exp2(-FMath::Clamp(ExposureStops, 0.f, 3.f));
+    }
+
     inline int32 ConfirmedEffectTier(int32 CommittedAmp,bool Dispatched,bool CameraLeadIn)
     { return Dispatched || CameraLeadIn ? FMath::Clamp(CommittedAmp,0,3) : 0; }
 
