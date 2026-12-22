@@ -28,6 +28,7 @@ public:
 private:
     float NextRead = 0.f;
     float NextSearch = 0.f;
+    TWeakObjectPtr<class ATriggerVolume> WatchArea;
     TArray<TWeakObjectPtr<APawn>> Guards;
     TArray<TWeakObjectPtr<class UReditusSightLayer>> Layers;
     void AttachLayers(APlayerController* PC);

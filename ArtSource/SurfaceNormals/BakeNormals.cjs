@@ -66,6 +66,55 @@ function relief(name,field,gain,opt={}) {
   png(name,w,h,pixels);
   manifest.push([name,w,h,Math.sqrt(sum/(w*h)).toFixed(4),largest.toFixed(2)]);
 }
+// Height masks follow the original UV layouts. Do not emboss printed text,
+// reflected sky, lamp bloom or the painted stripe on the glass.
+function building(field,name) {
+  const {w,h,data}=field;
+  if(name==='DH_MagiciaTower') {
+    const islands=JSON.parse(fs.readFileSync(path.join(__dirname,'../DeepHeremus/MagiciaTower/Islands.json'),'utf8'));
+    const mask=new Float32Array(w*h);
+    for(const [part,[l,t,bw,bh]] of Object.entries(islands)){
+      for(let yy=-2;yy<bh+2;yy++)for(let xx=-2;xx<bw+2;xx++){
+        const x=clamp(xx,0,bw-1),y=clamp(yy,0,bh-1),tone=data[(t+y)*w+l+x];
+        let z=tone*.62;
+        if(part==='sign')z=(y<11||y>=bh-10||x<8||x>=bw-8)?tone*.32:.14;
+        if(part.startsWith('bay')){
+          const u=x%44,win=x>=7&&x<87&&u>=7&&u<42&&y>=10&&y<57;
+          const mullion=(Math.abs(u-24)<2||Math.abs(y-28)<1.5);
+          z=win?(mullion?.36:.07+tone*.12):.45+tone*.19;
+          if(y>=57&&y<61)z+=.15;
+        }
+        if(part.startsWith('reed'))z=.28*Math.sin(2*Math.PI*(x+2)/12)+.15*tone;
+        if(part==='door')z=(x%22<9?.44:.035)+tone*.18;
+        if(part==='steel'||part==='trim'||part==='pipe'||part==='cable'){
+          z=.20*tone+.36*Math.sin(Math.PI*(y+.5)/bh);
+          if(tone>.66)z+=.12;
+        }
+        if(part==='dust')z*=.22;
+        mask[(t+yy)*w+l+xx]=z;
+      }
+    }
+    return {w,h,data:mask};
+  }
+  if(name==='WestWorks'||name==='WW_Masonry'){
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const tile=(x>>8)+8*(y>>8), i=y*w+x;
+      const u=clamp((x%256)-18,0,219),v=clamp((y%256)-18,0,219);
+      if([8,19,30].includes(tile)){
+        // Walls, brick and patch stock. Recess the joints on alternate rows.
+        const step=tile===30?20:11, mx=(u+(Math.floor(v/step)%2)*step)%(2*step),my=v%step;
+        const edge=Math.min(mx,2*step-3-mx,my,step-2-my);
+        data[i]=.52*clamp((edge+1)/3)+.25*data[i];
+      }else if([6,16,26].includes(tile)){
+        const period=tile===16?22:44,xp=u%period;
+        const bolt=xp>=6&&xp<10&&[4,112,209].some(y0=>v>=y0&&v<y0+5);
+        data[i]=.37*clamp(Math.min(xp,period-3-xp)/3)+.1*data[i]+(bolt?.28:0);
+      }else if([9,14,22,24,27].includes(tile))data[i]=.04*data[i];
+      else data[i]*=.65;
+    }
+  }
+  return field;
+}
 const sheets=[
  ['BanditCave_T_DrillTrain','DrillTrain',1.12],
  ['QuickSand_T_QS_Cableway','QS_Cableway',1.04],
@@ -82,19 +131,14 @@ const sheets=[
  ['Heremus_WestWorks_Refit_T_WestWorks','WW_Masonry',1.18,{step:2}],
  ['Heremus_WestWorks_Refit_T_WW_Scree','WW_Scree',1.13],
  ['Heremus_WestWorks_Refit_T_WW_DryGrass','WW_DryGrass',.69,{limit:.18}],
- ['RediitBazaar_Textures_T_RediitBazaar_Color','RediitBazaar',1.04]
+ ['RediitBazaar_Textures_T_RediitBazaar_Color','RediitBazaar',1.04],
+ ...['Ochre','Oxide','Sage'].map(f=>['T_CampCanvas_'+f,'CampCanvas_'+f,.81,{wrapX:true,wrapY:true,limit:.21}]),
+ ...['VehereA','VehereB','VehereTavern','FelnisRefuge'].map(f=>['Vehere_T_'+f,f,.64,{step:3,limit:.19}])
 ];
-for(const [file,name,g,opts] of sheets) relief('T_'+name+'_N',atlas(file),g,opts);
+for(const [file,name,g,opts] of sheets) relief('T_'+name+'_N',building(atlas(file),name),g,opts);
 function surface(w,h,fn) {
   return {w,h,data:Float32Array.from({length:w*h},(_,i)=>fn(i%w,Math.floor(i/w)))};
 }
-// Shallow overlapping metal sheets under printed paper. Ink itself has no bevel.
-relief('T_DH_Billboard_N',surface(256,128,(x,y)=>{
-  const u=x%32,v=y%64;
-  const seam=u===0?-.16:u===1?.11:0;
-  const head=(u===3||u===28)&&(v===3||v===60);
-  return seam+(head?.34:0)+.028*hash(x>>1,y>>1)+.04*Math.sin(.36*x+.001*y*y);
-}),1,{wrapX:true,limit:.17});
 // The original lorry shader uses integer U to choose a part, in 32 pixel cells.
 relief('T_DH_Salvage_N',surface(512,32,(x,y)=>{
   const part=x>>5,u=((x%32)+.5)/32-.5,v=(y+.5)/32-.5;

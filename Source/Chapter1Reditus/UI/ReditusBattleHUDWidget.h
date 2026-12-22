@@ -141,6 +141,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Battle HUD") void SetTargetLabel(FText Label);
     UFUNCTION(BlueprintCallable, Category="Battle HUD") void ClearTargetLabel();
     void SetEnemyStatusViews(const TArray<FReditusEnemyHUDView>& Views);
+    void SetOverdriveWarning(const FText& Label);
     /** Presentation only; the existing skill/attack events own its timing. */
     UFUNCTION(BlueprintCallable, Category="Battle HUD") void SetActionAnnouncement(FText Label, const FSlateBrush& ElementIcon, bool bVisible = true);
     UFUNCTION(BlueprintCallable, Category="Battle HUD") void ClearActionAnnouncement();
@@ -300,6 +301,8 @@ private:
     int32 DisplayedEnemyStamina = INDEX_NONE;
     int32 DisplayedEnemyMaxStamina = INDEX_NONE;
     UPROPERTY(Transient) UBorder* ActionFrame = nullptr;
+    UPROPERTY(Transient) UBorder* OverdriveWarningFrame = nullptr;
+    UPROPERTY(Transient) UTextBlock* OverdriveWarningText = nullptr;
     UPROPERTY(Transient) UTextBlock* ActionName = nullptr;
     UPROPERTY(Transient) UImage* OdinChargeGlyph = nullptr;
     UPROPERTY(Transient) UTextBlock* OdinChargeTail = nullptr;

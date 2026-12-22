@@ -1,4 +1,5 @@
 #include "ReditusBattleHUDPresenterComponent.h"
+#include "ReditusElementIcon.h"
 #include "../ReditusSkillRequirements.h"
 #include "ReditusBattleHUDWidget.h"
 #include "ReditusTutorialPrivate.h"
@@ -151,6 +152,24 @@ namespace
             if (AActor* Actor=Cast<AActor>(Inner->GetObjectPropertyValue(Helper.GetRawPtr(I))))
                 if (IsValid(Actor)) Result.AddUnique(Actor);
         return Result;
+    }
+
+    // BP_UnitBase sets OverdriveEntered in the event that plays the ready burst.
+    // A full gauge can precede the enemy's next turn or its first AMP point.
+    FText EnemyOverdriveWarning(const TArray<AActor*>& Enemies,const AActor* AnnouncedOverdrive)
+    {
+        TArray<FText> NamesReady;
+        for (AActor* Enemy:Enemies)
+        {
+            if (!IsValid(Enemy) || Enemy==AnnouncedOverdrive || !Boolean(Enemy,TEXT("OverdriveEntered")) ||
+                !Boolean(Enemy,TEXT("CanEnterOverdrive")) || Number(Enemy,TEXT("currentHP"))<=0 ||
+                Boolean(Enemy,TEXT("IsDead?"))) continue;
+            const FText Name=Title(Enemy);
+            NamesReady.Add(Name.IsEmpty() ? NSLOCTEXT("ReditusHUD","UnnamedEnemy","Enemy") : Name);
+        }
+        if (!NamesReady.Num()) return FText::GetEmpty();
+        return FText::Format(NSLOCTEXT("ReditusHUD","OverdriveReadyAlert","OVERDRIVE READY  •  {0}"),
+            FText::Join(NSLOCTEXT("ReditusHUD","ReadyEnemySeparator",", "),NamesReady));
     }
 
     AActor* ReadAggroFocusTarget(AActor* Controller)
@@ -862,6 +881,54 @@ namespace
     }
 
 #if WITH_DEV_AUTOMATION_TESTS
+    IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusEnemyOverdriveWarningTest,"Reditus.Presentation.EnemyOverdriveWarning",
+        EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    bool FReditusEnemyOverdriveWarningTest::RunTest(const FString&)
+    {
+        auto* World=UWorld::CreateWorld(EWorldType::Game,false);
+        if (!TestNotNull(TEXT("Enemy HUD world"),World)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+        auto Spawn=[&](const FString& ClassName,const TCHAR* EnemyTitle)->AActor*
+        {
+            const FString Path=TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/BanditCaveEnemyUnits/")+ClassName+TEXT(".")+ClassName+TEXT("_C");
+            auto* Class=LoadClass<AActor>(nullptr,*Path);
+            if (!Class) return nullptr;
+            FActorSpawnParameters Params;
+            Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            AActor* Unit=World->SpawnActor<AActor>(Class,FTransform::Identity,Params);
+            auto* HP=CastField<FIntProperty>(Property(Unit,TEXT("currentHP")));
+            auto* AMP=CastField<FIntProperty>(Property(Unit,TEXT("TotalAmpPoints")));
+            auto* Name=CastField<FTextProperty>(Property(Unit,TEXT("title")));
+            if (!HP || !AMP || !Name) return nullptr;
+            HP->SetPropertyValue_InContainer(Unit,100);
+            AMP->SetPropertyValue_InContainer(Unit,0);
+            Name->SetPropertyValue_InContainer(Unit,FText::FromString(EnemyTitle));
+            SetBoolValue(Unit,TEXT("CanEnterOverdrive"),true);
+            SetBoolValue(Unit,TEXT("OverdriveEntered"),false);
+            return Unit;
+        };
+        auto* First=Spawn(TEXT("BP_MacyEnemyUnit"),TEXT("Macy"));
+        auto* Second=Spawn(TEXT("BP_Cerebus"),TEXT("Cerebus"));
+        if (!TestTrue(TEXT("Spawned two different enemy classes"),First && Second)) return false;
+        const TArray<AActor*> Enemies={First,Second};
+        TestTrue(TEXT("No warning before charge"),EnemyOverdriveWarning(Enemies,nullptr).IsEmpty());
+        SetBoolValue(First,TEXT("OverdriveEntered"),true);
+        const FText Single=EnemyOverdriveWarning(Enemies,nullptr);
+        TestTrue(TEXT("Ready at zero AMP before any action is queued"),Single.ToString().Contains(TEXT("Macy")));
+        TestTrue(TEXT("Preparation replaces the ready label"),EnemyOverdriveWarning(Enemies,First).IsEmpty());
+        SetBoolValue(Second,TEXT("OverdriveEntered"),true);
+        const FString Both=EnemyOverdriveWarning(Enemies,nullptr).ToString();
+        TestTrue(TEXT("Simultaneous full gauges share a warning"),Both.Contains(TEXT("Macy")) && Both.Contains(TEXT("Cerebus")));
+        TestTrue(TEXT("The other ready enemy stays visible"),EnemyOverdriveWarning(Enemies,Second).EqualTo(Single));
+        SetBoolValue(First,TEXT("OverdriveEntered"),false);
+        SetBoolValue(Second,TEXT("IsDead?"),true);
+        TestTrue(TEXT("Spent and defeated units clear"),EnemyOverdriveWarning(Enemies,nullptr).IsEmpty());
+        SetBoolValue(First,TEXT("OverdriveEntered"),true);
+        TestTrue(TEXT("Charging again restores the warning"),EnemyOverdriveWarning(Enemies,nullptr).EqualTo(Single));
+        return !HasAnyErrors();
+    }
+
     IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusRevivalTargetsTest,"Reditus.Items.RevivalTargets",
         EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
     bool FReditusRevivalTargetsTest::RunTest(const FString&)
@@ -2113,6 +2180,16 @@ void UReditusBattleHUDPresenterComponent::TickComponent(float DeltaTime,ELevelTi
     }
     bool bRefresh=bReadLegacyBattle;
 #if REDITUS_HUD_HAS_ATB
+    // When launching Silk Hollow directly, unpossessing the explorer can
+    // interrupt the opening blend and leave the controller looking at itself.
+    // Recover only that lost view. Never replace an attack or cinematic camera.
+    if (IsValid(Player) && !Player->GetPawn() && Player->GetViewTarget()==Player &&
+        UGameplayStatics::GetCurrentLevelName(this,true)==TEXT("SilkHollow") && RunningATB(GetOwner()))
+    {
+        UObject* Scene=ObjectValue(GetOwner(),TEXT("currentBattle"));
+        AActor* Camera=Cast<AActor>(ObjectValue(Scene,TEXT("staticCamera")));
+        if (IsValid(Camera)) Player->SetViewTarget(Camera);
+    }
     bRefresh=bRefresh || RunningATB(GetOwner())!=nullptr;
 #endif
     if (bRefresh) RefreshBattleHUD();
@@ -2664,19 +2741,27 @@ void UReditusBattleHUDPresenterComponent::UpdateEnemyBadges(UObject* Battle,AAct
     HUD->SetEnemyStatusViews(Views);
 }
 
-bool UReditusBattleHUDPresenterComponent::ShowExecutingEnemyAction(UObject* Battle)
+bool UReditusBattleHUDPresenterComponent::ShowExecutingEnemyAction(const TArray<AActor*>& Enemies,AActor*& AnnouncedOverdrive)
 {
+    AnnouncedOverdrive=nullptr;
 #if REDITUS_HUD_HAS_ATB
     const auto* ATB=RunningATB(GetOwner());
-    if (!ATB || !IsValid(HUD) || !IsValid(Battle)) return false;
+    if (!ATB || !IsValid(HUD)) return false;
 
     FReditusATBAction Action;
     AActor* Enemy=nullptr;
-    for (AActor* Unit:Actors(Battle,TEXT("enemyUnits")))
+    for (AActor* Unit:Enemies)
     {
-        if (ATB->GetUnitState(Unit).Phase!=EReditusATBPhase::Executing || !ATB->GetPendingAction(Unit,Action)) continue;
+        const auto Phase=ATB->GetUnitState(Unit).Phase;
+        if (Phase!=EReditusATBPhase::Executing && Phase!=EReditusATBPhase::Preparing && Phase!=EReditusATBPhase::Queued) continue;
+        FReditusATBAction Candidate;
+        if (!ATB->GetPendingAction(Unit,Candidate)) continue;
+        // Keep the current attack visible. Otherwise announce the next
+        // Overdrive while the player can still interrupt it with stagger.
+        if (Phase!=EReditusATBPhase::Executing && (Enemy || !Candidate.bEnemyOverdrive)) continue;
+        Action=MoveTemp(Candidate);
         Enemy=Unit;
-        break;
+        if (Phase==EReditusATBPhase::Executing) break;
     }
     if (!Enemy || (Action.Kind!=EReditusATBActionKind::Attack && Action.Kind!=EReditusATBActionKind::Skill)) return false;
 
@@ -2711,22 +2796,21 @@ bool UReditusBattleHUDPresenterComponent::ShowExecutingEnemyAction(UObject* Batt
             Label=Action.ActionID.IsNone() ? NSLOCTEXT("ReditusHUD","EnemySkill","Skill") : FText::FromName(Action.ActionID);
     }
 
-    // EReditusElementAffinity order and the original BP_ShowAttackElement textures.
-    // "All" has no dedicated icon in the legacy HUD.
-    if (!Icon && Element>=0 && Element<9)
+    // Keep authored skill thumbnails, otherwise use the same element art as core previews.
+    if (!Icon && Element >= 0)
     {
-        static const TCHAR* ElementNames[]={TEXT("Phys"),TEXT("Water"),TEXT("Earth"),TEXT("Fire"),
-            TEXT("Wind"),TEXT("Dark"),TEXT("Holy"),TEXT("Spirit"),TEXT("Lightning")};
-        if (UTexture2D* const* Cached=ActionElementTextures.Find(Element)) Icon=*Cached;
-        else
+        if (UTexture2D* const* Cached = ActionElementTextures.Find(Element)) Icon = *Cached;
+        else if (UTexture2D* Texture = ReditusElementIcon::Load(Element))
         {
-            const FString Path=Element==0 ? TEXT("/Game/TurnBasedJRPGTemplate/Textures/T_PhysicalAttack.T_PhysicalAttack") :
-                FString::Printf(TEXT("/Game/MapSpriteAssets/UI_ICONS/ElementalIcons/T_ElementalIcons_%s.T_ElementalIcons_%s"),
-                    ElementNames[Element],ElementNames[Element]);
-            UTexture2D* Texture=LoadObject<UTexture2D>(nullptr,*Path);
-            ActionElementTextures.Add(Element,Texture);
-            Icon=Texture;
+            ActionElementTextures.Add(Element, Texture);
+            Icon = Texture;
         }
+    }
+    if (Action.bEnemyOverdrive && !Action.bExecutionDispatched)
+    {
+        AnnouncedOverdrive=Enemy;
+        Label=FText::Format(NSLOCTEXT("ReditusHUD","EnemyOverdriveWarning","{0} prepares Overdrive  •  {1}  •  {2} AMP"),
+            Title(Enemy),Label,FText::AsNumber(Action.AmpCommitted));
     }
     HUD->SetActionAnnouncement(Label,ThumbnailBrush(Icon),true);
     return true;
@@ -2759,7 +2843,8 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     {
         APlayerController* LocalController = nullptr;
         auto* Lessons = ReditusMovementPrompt::FindSubsystem(Controller, LocalController);
-        bGuideCampHack = Lessons && !Lessons->HasCompletedLesson(*World, EReditusTutorialLesson::Hack)
+        bGuideCampHack = Lessons && !Lessons->AreTutorialsSuppressed() &&
+            !Lessons->HasCompletedLesson(*World, EReditusTutorialLesson::Hack)
             && Names(Player, TEXT("UnlockedPartyCharacterIDs")).Contains(HackCharacterID)
             && Actors(Battle, TEXT("enemyUnits")).ContainsByPredicate([this](const AActor* Enemy)
             {
@@ -2927,7 +3012,10 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     }
     if (!bExplicitSpeed && IsValid(Player)) HUD->SetDisplayedBattleSpeed(static_cast<float>(Number(Player,TEXT("BattleSpeed"),1.0)));
     const bool bWasShowingEnemyATBAnnouncement=bShowingEnemyATBAnnouncement;
-    bShowingEnemyATBAnnouncement=ShowExecutingEnemyAction(Battle);
+    const auto WarningEnemies=Actors(Battle,TEXT("enemyUnits"));
+    AActor* AnnouncedOverdrive=nullptr;
+    bShowingEnemyATBAnnouncement=ShowExecutingEnemyAction(WarningEnemies,AnnouncedOverdrive);
+    HUD->SetOverdriveWarning(EnemyOverdriveWarning(WarningEnemies,AnnouncedOverdrive));
     if (!bShowingEnemyATBAnnouncement && bReadLegacyBattle && bMirrorLegacyActionAnnouncement)
     {
         UUserWidget* Announcement=ChildMenu(ObjectValue(Controller,TEXT("battleUI")),TEXT("BP_ShowAttackElement"));

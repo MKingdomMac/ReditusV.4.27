@@ -7,6 +7,8 @@
 #include "Perception/AISense_Sight.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/BrushComponent.h"
+#include "Engine/TriggerVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
@@ -73,10 +75,8 @@ namespace
             Event->ProcessMulticastDelegate<UObject>(nullptr);
             return;
         }
-        // The ravine floor dips below TriggerVolume5. Keep the same horizontal boundary.
-        // A companion leaving the volume can also unbind the level while the leader is inside.
-        auto* Player=PC->GetPawn();
-        if (!Player || Player->GetActorLocation().Y > -5639.f || Player->GetActorLocation().X > 6883.f) return;
+        // A companion can unbind the event while the leader is still inside the watch area.
+        // Tick checks the leader against the same volume before either reporting path.
         auto* Spotted=Level->FindFunction(TEXT("Seen"));
         if (Spotted && Spotted->ParmsSize==0) Level->ProcessEvent(Spotted,nullptr);
     }
@@ -118,6 +118,7 @@ void UReditusRuinsMap::Deinitialize()
     for (auto L:Layers) if (L.IsValid()) L->RemoveFromParent();
     Layers.Reset();
     Guards.Reset();
+    WatchArea.Reset();
     Sight.Reset();
     Super::Deinitialize();
 }
@@ -140,7 +141,18 @@ void UReditusRuinsMap::Tick(float DeltaTime)
     APawn* Player=PC ? PC->GetPawn() : nullptr;
     if (!IsValid(Player)) return;
     const FVector At=Player->GetActorLocation();
-    if (At.X>7070 || At.X< -12200 || At.Y> -4740 || At.Y< -23850) return;
+    // The placed rectangular trigger also owns the Blueprint overlap events.
+    // Use its footprint so moving the yard keeps the HUD and the bet together.
+    if (!WatchArea.IsValid())
+    {
+        if (Now < NextSearch) return;
+        for (TActorIterator<ATriggerVolume> It(W); It; ++It)
+            if (It->ActorHasTag(TEXT("RuinsWatchArea"))) { WatchArea = *It; break; }
+        if (!WatchArea.IsValid()) { NextSearch=Now+1.2f; return; }
+    }
+    const FBox Yard = WatchArea->GetBrushComponent()->Bounds.GetBox();
+    if (!Yard.ExpandBy(900.f).IsInsideXY(At)) return;
+    const bool InYard = Yard.IsInsideXY(At);
     if (Now>=NextSearch)
     {
         NextSearch=Now+1.2f;
@@ -175,7 +187,7 @@ void UReditusRuinsMap::Tick(float DeltaTime)
         const auto* Seen=Perception->GetActorInfo(*Player);
         Cone.bAlert=Seen && Seen->IsSenseActive(UAISense::GetSenseID<UAISense_Sight>()) &&
             !ReadRuinsFlag(AI,TEXT("PlayerIsCloaked"));
-        if (Cone.bAlert && ReadRuinsFlag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
+        if (InYard && Cone.bAlert && ReadRuinsFlag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
         const float Radius=Cone.bAlert ? Config->LoseSightRadius : Config->SightRadius;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(RuinsSight),true,Guard);
         Params.AddIgnoredActor(Player);

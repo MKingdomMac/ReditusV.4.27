@@ -45,7 +45,7 @@ enum class EReditusElementAffinity : uint8
 	Holy		UMETA(DisplayName = "Holy"),
 	Spirit		UMETA(DisplayName = "Spirit"),
 	Lightning	UMETA(DisplayName = "Lightning"),
-	All			UMETA(DisplayName = "All")
+	Quickening = 9	UMETA(DisplayName = "Quickening")
 };
 
 /**

@@ -1,6 +1,10 @@
 #include "CoreMinimal.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../ATB/ReditusBanditFinale.h"
+#include "../../ATB/ReditusEnemyOverdriveComponent.h"
+#include "ReditusEnemyCombatAIComponent.h"
+#include "Particles/ParticleSystemComponent.h"
+#include "UObject/StructOnScope.h"
 #include "../../Overworld/ReditusFelnisScene.h"
 #include "../../Overworld/ReditusChapterEnd.h"
 #include "../../Overworld/ReditusHeremusReadthrough.h"
@@ -11,6 +15,7 @@
 #include "Engine/World.h"
 #include "Engine/DataTable.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/Script.h"
 #include "UObject/UnrealType.h"
@@ -203,7 +208,16 @@ bool FReditusCaveTest::RunTest(const FString&)
     if(!TestNotNull(TEXT("Battle controller class"),ControllerClass))return false;
     AActor* Host=W->SpawnActor<AActor>(ControllerClass,FTransform::Identity);
     if(!TestNotNull(TEXT("Battle controller"),Host))return false;
-    auto* Clock=NewObject<UReditusATBComponent>(Host);
+    // The Blueprint controller binds its own clock to automatic move selection.
+    // Drive a separate clock so the test can submit and resolve one move at a time.
+    AActor* ClockOwner=W->SpawnActor<AActor>();
+    auto* Clock=NewObject<UReditusATBComponent>(ClockOwner);
+    ClockOwner->AddInstanceComponent(Clock);
+    const auto* BattleClock=Host->FindComponentByClass<UReditusATBComponent>();
+    if (!TestNotNull(TEXT("Controller's ATB configuration"),BattleClock))return false;
+    Clock->EnemyAmpDamageBonusPerPoint=BattleClock->EnemyAmpDamageBonusPerPoint;
+    TestTrue(TEXT("The game enables an enemy AMP damage bonus"),Clock->EnemyAmpDamageBonusPerPoint>0.f);
+    AddInfo(FString::Printf(TEXT("Enemy AMP bonus per point from BP_BattleController: %.2f"),Clock->EnemyAmpDamageBonusPerPoint));
     Clock->bReadLiveSpeed=false;
     ON_SCOPE_EXIT {Clock->StopATB();};
     auto Spawn=[&](FString Name)->AActor*
@@ -275,8 +289,8 @@ bool FReditusCaveTest::RunTest(const FString&)
     Set(TEXT("IsProtected"),false);
     Clock->HoundTurns=3;
     TestTrue(TEXT("Delayed Lick"),Action(Hound).ActionID=="Lick");
-    TestTrue(TEXT("Macy saves ordinary AMP for three on Hard"),ReditusBandit::Amp(2,false,NAME_None)==0 &&
-        ReditusBandit::Amp(3,false,NAME_None)==3 && ReditusBandit::Amp(3,true,NAME_None)==0);
+    auto* AI=Macy->FindComponentByClass<UReditusEnemyCombatAIComponent>();
+    if (!TestNotNull(TEXT("Macy's editable combat AI"),AI)) return false;
     auto* Points=FindFProperty<FIntProperty>(Macy->GetClass(),TEXT("TotalAmpPoints"));
     auto* Gauge=FindFProperty<FFloatProperty>(Macy->GetClass(),TEXT("CurrentOverDrivePoints"));
     auto* Full=FindFProperty<FFloatProperty>(Macy->GetClass(),TEXT("MaxOverdrivePoints"));
@@ -300,8 +314,14 @@ bool FReditusCaveTest::RunTest(const FString&)
         }
         return Clock->CanSubmitReadyAction(Actor);
     };
-    auto RunTurn=[&](AActor* Actor,FName Expected,int32 Amp){
+    auto RunTurn=[&](AActor* Actor,FName Expected,int32 Amp,FName Skill=NAME_None,UClass* SkillClass=nullptr){
         FReditusATBAction Request; Request.Unit=Actor; Request.Kind=EReditusATBActionKind::Attack; Request.Targets={Host};
+        if (!Skill.IsNone() || SkillClass)
+        {
+            Request.Kind=EReditusATBActionKind::Skill;
+            Request.ActionID=Skill;
+            Request.LegacyClass=SkillClass;
+        }
         int32 Token=INDEX_NONE;
         if(!Clock->SubmitReadyAction(Request,Token,0.f))return false;
         Clock->Scheduler->Advance(0.,ReditusATBCore::Settings());
@@ -316,6 +336,8 @@ bool FReditusCaveTest::RunTest(const FString&)
         TestTrue(TEXT("Action dispatched"),Pending.bExecutionDispatched);
         TestEqual(TEXT("AMP charged once across callbacks"),Before-Points->GetPropertyValue_InContainer(Macy),Amp);
         TestEqual(TEXT("AMP spent for damage"),Pending.ManagedEnemyAmpSpent,Amp);
+        const int32 ExpectedDamage=FMath::RoundToInt(100.f*(1.f+Clock->EnemyAmpDamageBonusPerPoint*Amp));
+        TestEqual(TEXT("AMP scales base damage once"),UReditusATBComponent::ScaleEnemyAmpDamage(ClockOwner,Actor,100),ExpectedDamage);
         return Clock->CompleteAction(Token) && Clock->CompleteCycleEnd(Actor,Work.Cycle);
     };
     for(int32 Turn=1;Turn<=7;++Turn){
@@ -323,12 +345,62 @@ bool FReditusCaveTest::RunTest(const FString&)
         const FName Expected=(Turn==3 || Turn==7) ? FName(TEXT("Lick")) : NAME_None;
         if(!TestTrue(*FString::Printf(TEXT("Cerebus action %d"),Turn),Ready(Hound) && RunTurn(Hound,Expected,0)))return false;
     }
+    auto* OD=Macy->FindComponentByClass<UReditusEnemyOverdriveComponent>();
+    auto* SetHP=Macy->FindFunction(TEXT("SetHP"));
+    auto* HPParam=SetHP ? FindFProperty<FIntProperty>(SetHP,TEXT("HP")) : nullptr;
+    auto* Entered=FindFProperty<FBoolProperty>(Macy->GetClass(),TEXT("OverdriveEntered"));
+    if (!TestTrue(TEXT("Macy has editable Overdrive, entry burst and SetHP"),OD && OD->ReadyEffect && HPParam && Entered)) return false;
+    TestEqual(TEXT("Crossbow Frenzy row"),OD->SkillID,FName(TEXT("MacyOverdrive")));
+    TestEqual(TEXT("Saved Frenzy cost"),OD->AmpCost,1);
+    auto HitTo=[&](int32 HP){
+        FStructOnScope Args(SetHP);
+        HPParam->SetPropertyValue_InContainer(Args.GetStructMemory(),HP);
+        Macy->ProcessEvent(SetHP,Args.GetStructMemory());
+    };
+    auto Bursts=[&](){
+        TInlineComponentArray<UParticleSystemComponent*> FX(Macy);
+        int32 Count=0;
+        for(auto* Effect:FX)
+            if (Effect->Template==OD->ReadyEffect && Effect->GetAttachParent() &&
+                Effect->GetAttachSocketName()==TEXT("StatusSocket")) ++Count;
+        return Count;
+    };
+    OD->bChargeFromDamage=false;
+    HitTo(950);
+    TestEqual(TEXT("Charge switch disables damage gain"),Gauge->GetPropertyValue_InContainer(Macy),0.f);
+    OD->bChargeFromDamage=true;
     for(bool Easy : {false,true}){
         if(!TestTrue(TEXT("Macy can act"),Ready(Macy)))return false;
         Set(TEXT("Easy Difficulty "),Easy);
-        Set(TEXT("OverdriveEntered"),true);
-        Gauge->SetPropertyValue_InContainer(Macy,Full->GetPropertyValue_InContainer(Macy));
+        HitTo(1000);
+        const int32 Before=Bursts();
+        if(Easy) OD->DamageToFillPercent=40.f;
+        HitTo(800);
+        const float Partial=Gauge->GetPropertyValue_InContainer(Macy);
+        TestTrue(TEXT("Actual HP loss charges the gauge"),Partial>0 && Partial<100 && !Entered->GetPropertyValue_InContainer(Macy));
+        if(Easy) TestTrue(TEXT("Custom charge threshold"),FMath::IsNearlyEqual(Partial,50.f,.01f));
+        HitTo(850);
+        TestEqual(TEXT("Healing does not charge the gauge"),Gauge->GetPropertyValue_InContainer(Macy),Partial);
+        TestEqual(TEXT("No early burst"),Bursts(),Before);
+        HitTo(300);
+        TestTrue(TEXT("Full from damage alone"),Entered->GetPropertyValue_InContainer(Macy));
+        TestEqual(TEXT("Gauge is capped"),Gauge->GetPropertyValue_InContainer(Macy),Full->GetPropertyValue_InContainer(Macy));
+        HitTo(290);
+        // CreateParticleSystem returns null for -nullrhi, regardless of the template.
+        if (FApp::CanEverRender())
+            TestEqual(TEXT("One attached burst per full gauge"),Bursts(),Before+1);
+        else
+            TestTrue(TEXT("Configured burst resolves without a renderer"),
+                UReditusEnemyOverdriveComponent::ResolveOverdriveEffect(Macy,nullptr)==OD->ReadyEffect);
+        Points->SetPropertyValue_InContainer(Macy,1);
+        OD->AmpCost=2;
+        TestFalse(TEXT("An unaffordable Overdrive waits"),Action(Macy).bEnemyOverdrive);
+        OD->AmpCost=1;
+        OD->bUseWhenReady=false;
+        TestFalse(TEXT("Automatic cast can be disabled"),Action(Macy).bEnemyOverdrive);
+        OD->bUseWhenReady=true;
         Points->SetPropertyValue_InContainer(Macy,Easy ? 1 : 3);
+        AddInfo(FString::Printf(TEXT("HP 1000 to 800 gave %.2f points. Renderer %d. Attached bursts %d."),Partial,int32(FApp::CanEverRender()),Bursts()-Before));
         if(!TestTrue(TEXT("Crossbow Frenzy spends one AMP"),RunTurn(Macy,TEXT("MacyOverdrive"),1)))return false;
         TestEqual(TEXT("Frenzy drains the full gauge"),Gauge->GetPropertyValue_InContainer(Macy),0.f);
         TestTrue(TEXT("Frenzy does not repeat on an empty gauge"),Action(Macy).ActionID!="MacyOverdrive");
@@ -337,7 +409,94 @@ bool FReditusCaveTest::RunTest(const FString&)
     Clock->UnregisterUnit(Macy);
     TestTrue(TEXT("No Lick after Macy leaves"),Action(Hound).ActionID!="Lick");
     Clock->UnregisterUnit(Hound);
+    // Start with an empty gauge. Stagger during fill must outlive the status,
+    // but losing a queued command must not cost another turn after recovery.
+    Clock->Tuning.InitialGauge=0.f;
+    if (!Clock->RegisterUnit(Macy,20.f))return false;
+    auto Hold=[&](bool Value){Set(TEXT("Staggered"),Value);Clock->SynchronizeLegacyStagger();};
+    auto FinishSkipped=[&](){
+        const auto End=Clock->Scheduler->Poll();
+        return End.Kind==ReditusATBCore::WorkKind::CycleEnd && Clock->CompleteCycleEnd(Macy,End.Cycle);
+    };
+    Hold(true);Hold(true);Hold(false);
+    Clock->Scheduler->Advance(10.,ReditusATBCore::Settings());
+    const auto Missed=Clock->Scheduler->Poll();
+    if(!TestTrue(TEXT("Start after stagger"),Missed.Kind==ReditusATBCore::WorkKind::CycleStart &&
+        Clock->CompleteCycleStart(Macy,Missed.Cycle,true)))return false;
+    TestFalse(TEXT("Stagger during refill cancels the next opportunity"),Clock->CanSubmitReadyAction(Macy));
+    if (!TestTrue(TEXT("Skipped cycle closes"),FinishSkipped()))return false;
+    auto* BuffClass=LoadClass<UObject>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Skills/Buffs/BP_Staggered.BP_Staggered_C"));
+    auto* MapBuff=FindFProperty<FMapProperty>(Macy->GetClass(),TEXT("activeBuffs"));
+    auto* Value=MapBuff ? CastField<FObjectPropertyBase>(MapBuff->ValueProp) : nullptr;
+    auto* Target=BuffClass ? FindFProperty<FObjectPropertyBase>(BuffClass,TEXT("targetUnit")) : nullptr;
+    if (!TestTrue(TEXT("Legacy stagger graph available"),BuffClass && Value && Target))return false;
+    FActorSpawnParameters Params;Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    UObject* Buff=BuffClass->IsChildOf(AActor::StaticClass()) ? static_cast<UObject*>(W->SpawnActor<AActor>(BuffClass,FTransform::Identity,Params)) : NewObject<UObject>(Macy,BuffClass);
+    if(!Buff)return false;
+    Target->SetObjectPropertyValue_InContainer(Buff,Macy);
+    FScriptMapHelper Buffs(MapBuff,MapBuff->ContainerPtrToValuePtr<void>(Macy));
+    for (float Delay:{1.f,0.f})
+    {
+        if(!TestTrue(TEXT("Recovery grants exactly one normal opportunity"),Ready(Macy)))return false;
+        FReditusATBAction R;R.Unit=Macy;R.Targets={Host};
+        int32 Token=INDEX_NONE;
+        if(Delay==0.f){HitTo(1000);HitTo(380);Points->SetPropertyValue_InContainer(Macy,2);}
+        if(!TestTrue(TEXT("Commit action"),Clock->SubmitReadyAction(R,Token,Delay)))return false;
+        const auto* Queued=Clock->PendingActions.Find(Token);
+        if(!TestTrue(TEXT("Queued attack or Overdrive"),Queued && Queued->bEnemyOverdrive==(Delay==0.f)))return false;
+        const int32 Index=Buffs.AddDefaultValue_Invalid_NeedsRehash();
+        Value->SetObjectPropertyValue(Buffs.GetValuePtr(Index),Buff);
+        Buffs.Rehash();
+        Clock->SynchronizeLegacyStagger();
+        Clock->SynchronizeLegacyStagger();
+        TestFalse(TEXT("Cancelled token removed"),Clock->PendingActions.Contains(Token));
+        TestFalse(TEXT("Stale completion rejected"),Clock->CompleteAction(Token));
+        Buffs.EmptyValues();
+        Hold(false);
+        if(!TestTrue(TEXT("Interrupted turn ends once"),FinishSkipped()))return false;
+    }
+    TestTrue(TEXT("Cancelled Frenzy keeps gauge and AMP"),Entered->GetPropertyValue_InContainer(Macy) &&
+        Points->GetPropertyValue_InContainer(Macy)==2);
+    if(!TestTrue(TEXT("Next cycle can spend Frenzy"),Ready(Macy) && RunTurn(Macy,TEXT("MacyOverdrive"),1)))return false;
+    AddInfo(TEXT("Verified stagger during refill, preparation and queued Frenzy, including recovery."));
+    // Vary only the spawned boss, so the same battle exercises independent move rules.
+    auto Trial=[&](int32 Available,int32 Cost,FName Skill=NAME_None,FName Expected=NAME_None){
+        if (!Ready(Macy))return false;
+        Points->SetPropertyValue_InContainer(Macy,Available);
+        return RunTurn(Macy,Expected.IsNone()?Skill:Expected,Cost,Skill);
+    };
+    Set(TEXT("Easy Difficulty "),true);
+    TestTrue(TEXT("Easy leaves ordinary AMP unused"),Trial(3,0));
+    Set(TEXT("Easy Difficulty "),false);
+    TestTrue(TEXT("Save two points until three are available"),Trial(2,0));
+    TestTrue(TEXT("Saved basic attack spends three"),Trial(3,3));
+    auto* Basic=AI->LocalAmpRules.FindByPredicate([](const FReditusEnemyAIAmpRule& Rule){
+        return Rule.Action==EReditusEnemyAIAmpAction::RegularAttack;
+    });
+    if (!TestNotNull(TEXT("Macy's regular attack rule"),Basic)) return false;
+    Basic->Points=1;
+    TestTrue(TEXT("Editable basic attack spends one"),Trial(3,1));
+    Basic->Points=3;
+    TestTrue(TEXT("An unrelated skill does not inherit regular attack AMP"),Trial(3,0,TEXT("SpreadDart")));
+    FReditusEnemyAIAmpRule Rule;
+    Rule.Action=EReditusEnemyAIAmpAction::Skill;
+    Rule.SkillID=TEXT("MacyDoubleSlash");
+    Rule.Points=2;
+    AI->LocalAmpRules.Add(Rule);
+    TestTrue(TEXT("A named skill uses its own cost"),Trial(3,2,Rule.SkillID));
+    auto* Slash=LoadClass<AActor>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Skills/EnemySkills/BanditCave/BP_MacyDoubleSlash.BP_MacyDoubleSlash_C"));
+    if (!TestNotNull(TEXT("Macy's class-based skill"),Slash) || !Ready(Macy)) return false;
+    AI->LocalAmpRules.Last().SkillClass=Slash;
+    Points->SetPropertyValue_InContainer(Macy,3);
+    TestTrue(TEXT("Double Slash resolves by class without an ID"),RunTurn(Macy,NAME_None,2,NAME_None,Slash));
+    TestTrue(TEXT("Basic attack remains independent"),Trial(3,3));
+    HitTo(1000);HitTo(380);
+    TestTrue(TEXT("Frenzy retains one AMP with multiple rules"),Trial(3,1,NAME_None,OD->SkillID));
+    OD->AmpCost=0;
+    HitTo(1000);HitTo(380);
+    TestTrue(TEXT("Zero AMP Frenzy leaves damage unchanged"),Trial(3,0,NAME_None,OD->SkillID));
+    AddInfo(TEXT("Checked basic 3/1, named skill 2, unrelated skill 0, Frenzy 1/0 and per-hit damage scaling."));
+    Clock->UnregisterUnit(Macy);
     return !HasAnyErrors();
 }
 #endif
-

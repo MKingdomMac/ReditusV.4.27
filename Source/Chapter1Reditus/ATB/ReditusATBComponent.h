@@ -111,6 +111,7 @@ struct CHAPTER1REDITUS_API FReditusATBAction
     UPROPERTY(BlueprintReadOnly, Category="Action") int32 CycleToken = INDEX_NONE;
 
     // Native bookkeeping for AMP chosen by the enemy AI profile.
+    bool bEnemyOverdrive = false;
     bool bManagedEnemyAmp = false;
     bool bExecutionDispatched = false;
     int32 ManagedEnemyAmpSpent = 0;
@@ -255,6 +256,7 @@ private:
     UPROPERTY() TArray<UParticleSystem*> EnemyAmpParticleTemplates;
     UPROPERTY() USoundBase* EnemyAmpSound = nullptr;
     TSet<int32> ExecutionInterruptRequests;
+    TSet<int32> EnemyStaggerSkips;
     bool bRunning = false;
     bool bStopping = false;
     int32 NextUnitID = 1;

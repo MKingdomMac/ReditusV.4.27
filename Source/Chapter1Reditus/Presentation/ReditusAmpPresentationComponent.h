@@ -57,7 +57,11 @@ public:
     /** Fits the depth of field to this encounter's visible sprites, including KO sprites. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus") bool KeepBattleSpritesSharp=true;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="0",ClampMax="200",Units="cm")) float FocusPadding=25.f;
-    /** Smaller values keep sprites sharper and reduce background blur. */
+    /** Extra scenery blur at 1080p, in pixels. Zero keeps just the camera's native depth of field. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="0",ClampMax="10",EditCondition="KeepBattleSpritesSharp")) float TiltShiftRadius=5.f;
+    /** Depth beyond the formation at which the background reaches full blur. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="1",ClampMax="3000",Units="cm",EditCondition="KeepBattleSpritesSharp")) float TiltShiftFalloff=380.f;
+    /** Maximum native depth of field blur on the sprites. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="0.1",ClampMax="2")) float SpriteBlurRadiusPixels=0.35f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="0.7",ClampMax="32")) float MinimumFocusFStop=2.8f;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Battle Camera|Focus",meta=(ClampMin="0.7",ClampMax="32")) float MaximumFocusFStop=32.f;
@@ -96,6 +100,10 @@ private:
     void ClearAmbushCue();
     TWeakObjectPtr<AActor> AmbushContactEnemy;
     float AmbushElapsed=-1.f;
+    UPROPERTY(Transient) UMaterialInstanceDynamic* BattleTiltShift=nullptr;
+    bool TriedTiltShift=false;
+    float TiltNear=0.f;
+    float TiltFar=0.f;
     float BattleFocusDistance=0.f;
     float BattleFocusFStop=0.f;
     TWeakObjectPtr<AActor> FocusEncounter;

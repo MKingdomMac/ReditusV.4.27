@@ -163,6 +163,10 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
+    /** Session override for debug play. Never stored in a character's save. */
+    UFUNCTION(BlueprintPure, Category = "Reditus|Tutorial")
+    bool AreTutorialsSuppressed() const;
+
     void ShowPrompt(APlayerController& OwningController);
     void QueueCloakLesson(APlayerController& Player);
     void ArmBlockTutorial(AActor& BattleController, APlayerController& OwningController);
@@ -187,10 +191,20 @@ public:
 private:
     friend class FReditusMovementPromptInputObserver;
 
+    bool HandleDebugTutorialKey(const FKeyEvent& Event);
+    void StopActiveTutorials();
+    void AdvanceLegacyTutorial(APlayerController& Player);
+    bool bSkipDebugTutorials = false;
+    double NextTutorialAdvance = 0.0;
+    TWeakObjectPtr<UReditusMovementPromptWidget> TutorialNotice;
+    double TutorialNoticeUntil = 0.0;
+
     void TickField(UWorld* World, ELevelTick TickType, float DeltaSeconds);
     void WatchCampDeparture(UWorld* World);
     UFUNCTION() void OnDepartureStandInRemoved(AActor* StandIn);
     bool bCheckCampDeparture=false;
+    enum class ETravelCheck : uint8 { Done, Restore, Approach, Inside };
+    ETravelCheck TravelCheck=ETravelCheck::Done;
     void EndFieldLesson();
     void SwitchLeader();
     bool HandleFieldKey(const FKeyEvent& Event);

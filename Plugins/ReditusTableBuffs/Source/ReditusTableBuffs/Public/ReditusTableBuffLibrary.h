@@ -179,6 +179,10 @@ struct REDITUSTABLEBUFFS_API FReditusTableBuffRow : public FTableRowBase
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Legacy Buff", meta=(ClampMin="-1.0", ClampMax="100.0"))
     float LegacyChancePercent = -1.f;
 
+    /** A successful timed block prevents this skill status, without changing the damage roll. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Buff")
+    bool bPreventedByBlock = false;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Buff")
     FReditusBuffVisualRow Visuals;
 
@@ -219,6 +223,9 @@ public:
     /** Pass the skill's resolved recipients. For hostile skills, pass only targets that passed the skill's hit and resistance checks. Returns the number applied or refreshed. */
     UFUNCTION(BlueprintCallable, Category="Reditus|Table Buffs", meta=(DisplayName="Apply Buff by ID to Targets"))
     static int32 ApplyBuffByIDToTargets(AActor* Caster, const TArray<AActor*>& EligibleTargets, UDataTable* BuffTable, FName BuffID);
+
+    /** Opening penalty from an intact overworld web. Never reads the attacker's AMP. */
+    static int32 ApplyWebTrapSlow(AActor* Enemy, const TArray<AActor*>& Party, UDataTable* BuffTable);
 
     /** Replaces the comparison in Apply Buffs' old class-list branch. Use its existing random roll. */
     UFUNCTION(BlueprintPure, Category="Reditus|Table Buffs", meta=(DisplayName="Passes Legacy Buff Resistance Roll"))

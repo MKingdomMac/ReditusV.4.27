@@ -37,7 +37,16 @@ if(id==5){lights.x=.422;heights.x=.35;intensity.x=1.0;}
 if(id==6){lights.xy=float2(.42,.54);heights.xy=float2(.59,.59);intensity.xy=float2(.76,.74);}
 float4 ox=(uv.x-lights)*10;
 float4 oy=(uv.y-heights)*5.625;
-float glow=dot(intensity,exp2(-3.2*(ox*ox+oy*oy)));
+// Padded normal pages follow the room index, pixel snap and local lamps.
+float2 nUV=at*float2(1671./2048.,941./1024.);
+float3 roomN;
+if(id<.5) roomN=UnpackNormalMap(Texture2DSampleLevel(VehereTavernNormal,VehereTavernNormalSampler,snapUV*float2(1672./2048.,941./1024.),0)).xyz;
+else if(id>4.5) roomN=UnpackNormalMap(Texture2DSampleLevel(VehereBNormal,VehereBNormalSampler,at*float2(1672./2048.,941./1024.),0)).xyz;
+else roomN=UnpackNormalMap(Texture2DSampleLevel(VehereANormal,VehereANormalSampler,nUV,0)).xyz;
+float4 lamps = intensity*exp2(-3.2*(ox*ox+oy*oy));
+float glow=dot(lamps,float4(1,1,1,1));
+float2 incoming=float2(-.22,-.28)-float2(dot(lamps,ox),dot(lamps,oy));
+c*=1.+clamp(ReliefGain,0.,2.)*dot(roomN.xy,incoming);
 c = c*(.86+glow*1.38)+glow*float3(.119,.051,.007);
 float2 shadow=float2((Pos.x-Footprint.x)/84,(Pos.y*.5-Pos.z*.8660254-Footprint.y*.5+Footprint.z*.8660254)/20);
 c *= 1.0-.67*exp2(-1.85*dot(shadow,shadow));

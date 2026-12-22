@@ -1,4 +1,5 @@
 #include "ReditusRobotTutorialLibrary.h"
+#include "ReditusTutorialPrivate.h"
 
 #include "ReditusQuestSubsystem.h"
 #include "ReditusStoryQuestLibrary.h"
@@ -52,6 +53,9 @@ bool UReditusRobotTutorialLibrary::ResumeCampCoreInstallation(AActor* QuestNPC)
 bool UReditusRobotTutorialLibrary::CanCloseCampCoreInventory(const UObject* Inventory)
 {
     if (!IsValid(Inventory) || !IsCampCoreInstallPending(Inventory)) return true;
+    APlayerController* Player = nullptr;
+    auto* Lessons = ReditusMovementPrompt::FindSubsystem(Inventory, Player);
+    if (Lessons && Lessons->AreTutorialsSuppressed()) return true;
     const auto* Quests = UReditusQuestSubsystem::GetQuestSystem(Inventory);
     FDataTableRowHandle Item;
     Item.DataTable = LoadObject<UDataTable>(nullptr, TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/DataTable/DT_UsableItems.DT_UsableItems"));

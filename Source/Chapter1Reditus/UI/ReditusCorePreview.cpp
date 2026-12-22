@@ -1,4 +1,6 @@
 #include "ReditusCorePreview.h"
+#include "ReditusElementIcon.h"
+#include "Components/Image.h"
 #include "../ReditusElementDamageRules.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
@@ -27,7 +29,7 @@ namespace ReditusCorePreviewPrivate
     using E = EReditusElementAffinity;
     using R = EReditusElementResponse;
 
-    const E Elements[] = {E::Phys, E::Water, E::Earth, E::Fire, E::Wind, E::Dark, E::Holy, E::Spirit, E::Lightning};
+    const E Elements[] = {E::Phys, E::Water, E::Earth, E::Fire, E::Wind, E::Dark, E::Holy, E::Spirit, E::Lightning, E::Quickening};
     const FLinearColor Ivory(.96f, .92f, .83f), Gold(1.f, .82f, .46f);
     const FLinearColor Better(.48f, 1.f, .66f), Worse(1.f, .46f, .40f);
 
@@ -246,7 +248,7 @@ namespace ReditusCorePreviewPrivate
         auto Cell = [&](int32 Row, int32 Col, FName ID, FText Value, FLinearColor Color)
         {
             auto* Label = Text(Tree, ID, Value, Font, Color);
-            auto* Slot = Grid->AddChildToGrid(Label, Row, Col);
+            auto* Slot = Grid->AddChildToGrid(Label, Row, Col + 1);
             Slot->SetPadding(FMargin(Col ? 26.f : 0.f, 4.f, 28.f, 4.f));
             return Label;
         };
@@ -256,6 +258,16 @@ namespace ReditusCorePreviewPrivate
         for (int32 I = 0; I < UE_ARRAY_COUNT(Elements); ++I)
         {
             const auto Element = Elements[I];
+            if (UTexture2D* Texture = ReditusElementIcon::Load(static_cast<int32>(Element)))
+            {
+                auto* Icon = Tree->ConstructWidget<UImage>();
+                Icon->SetBrushFromTexture(Texture);
+                Icon->SetBrushSize(FVector2D(36.f, 32.f));
+                Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
+                auto* IconSlot = Grid->AddChildToGrid(Icon, I + 1, 0);
+                IconSlot->SetVerticalAlignment(VAlign_Center);
+                IconSlot->SetPadding(FMargin(0.f, 0.f, 10.f, 0.f));
+            }
             const FText ElementName = Element == E::Phys ? LOCTEXT("Physical", "Physical") : StaticEnum<E>()->GetDisplayNameTextByValue(static_cast<int64>(Element));
             Cell(I + 1, 0, *FString::Printf(TEXT("ReditusCoreElement%d"), I), ElementName, Ivory);
             if (bComparison) Panel.Current.Add(Cell(I + 1, 1, *FString::Printf(TEXT("ReditusCoreCurrent%d"), I), FText(), Ivory));

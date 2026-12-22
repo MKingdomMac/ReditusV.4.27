@@ -68,6 +68,26 @@ namespace ReditusField
         return *P->ContainerPtrToValuePtr<TArray<FName>>(PC);
     }
 
+    // The map uses region IDs for pins and site names for the destination list.
+    // BP_DeepHeremusFastTravel already announces the cave and adds the site.
+    static bool CheckShelterTravel(APlayerController* PC, bool bOutside, bool bInside)
+    {
+        static const FName Site(TEXT("Deep Heremus Cave"));
+        static const FName Region(TEXT("DeepHeremus"));
+        auto* Field=FindFProperty<FArrayProperty>(PC->GetClass(),TEXT("FastTravelSites"));
+        if (!Field || !CastField<FNameProperty>(Field->Inner)) return true;
+        auto& Sites=*Field->ContainerPtrToValuePtr<TArray<FName>>(PC);
+        // Old saves inside the shelter may have missed the outdoor trigger.
+        // Elsewhere, only repair saves that already discovered this specific site.
+        if (bInside) Sites.AddUnique(Site);
+        if (!Sites.Contains(Site)) return !bOutside;
+        Sites.AddUnique(Region);
+        if (bInside || bOutside)
+            if (auto* Allowed=FindFProperty<FBoolProperty>(PC->GetClass(),TEXT("Can Fast Travel?")))
+                Allowed->SetPropertyValue_InContainer(PC,true);
+        return true;
+    }
+
     static const TArray<FName>& Party(APlayerController* PC)
     {
         return Names(PC,TEXT("ActivePartyCharacterIDs"));
@@ -563,7 +583,7 @@ struct FReditusCaveProgress
         Page=NAME_None;
     }
 
-    void Tick(APlayerController* PC, bool bGamepad, float Delta)
+    void Tick(APlayerController* PC, bool bGamepad, float Delta, bool bSkipTutorials)
     {
         using namespace ReditusField;
         UpdateRampView(PC);
@@ -586,7 +606,7 @@ struct FReditusCaveProgress
         const bool bInParty=Active.Contains(TEXT("Macy"));
         const bool bRecruited=bInParty || Names(PC,TEXT("ReservePartyMemberIDs")).Contains(TEXT("Macy")) ||
             Names(PC,TEXT("UnlockedPartyCharacterIDs")).Contains(TEXT("Macy"));
-        if (bObservedParty && !bHadMacy && bRecruited)
+        if (!bSkipTutorials && bObservedParty && !bHadMacy && bRecruited)
         {
             bTeachJump=true;
             Seconds=0.f;
@@ -606,6 +626,11 @@ struct FReditusCaveProgress
         }
         if (Active.Num() && InField(PC)) bObservedParty=true;
         bHadMacy=bRecruited;
+        if (bSkipTutorials && bTeachJump)
+        {
+            bTeachJump=false;
+            Hide();
+        }
         if (!bTeachJump) return;
         if (!InField(PC) || Flag(PC,TEXT("IsSequence")) || PC->IsMoveInputIgnored() || !bRecruited ||
             (RescuePartyScreen.IsValid() && RescuePartyScreen->IsInViewport() && RescuePartyScreen->IsVisible()))
@@ -638,7 +663,7 @@ struct FReditusCaveProgress
 
 void UReditusMovementPromptSubsystem::QueueCloakLesson(APlayerController& Player)
 {
-    if (FieldLesson || Player.GetLocalPlayer()!=GetLocalPlayer() ||
+    if (AreTutorialsSuppressed() || FieldLesson || Player.GetLocalPlayer()!=GetLocalPlayer() ||
         UGameplayStatics::GetCurrentLevelName(&Player,true)!=TEXT("Heremus")) return;
     FieldLesson=MakeShared<FReditusFieldLesson>();
     FieldLesson->Controller=&Player;
@@ -809,6 +834,8 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
         MarkedLeader.Reset();
         const FString LevelName=UGameplayStatics::GetCurrentLevelName(World,true);
         bCheckCampDeparture=LevelName==TEXT("RediitCamp");
+        TravelCheck=LevelName==TEXT("DeepHeremus") ? ETravelCheck::Approach :
+            LevelName==TEXT("SilkHollowCamp") ? ETravelCheck::Inside : ETravelCheck::Restore;
         if (LevelName==TEXT("BanditCave") && !CaveProgress)
         {
             CaveProgress=MakeShared<FReditusCaveProgress>();
@@ -839,6 +866,9 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
                     Action.ActionDelegate.BindDelegate(this,&UReditusMovementPromptSubsystem::SwitchLeader);
             }
     }
+    if (TravelCheck!=ETravelCheck::Done && InField(PC) &&
+        CheckShelterTravel(PC,TravelCheck==ETravelCheck::Approach,TravelCheck==ETravelCheck::Inside))
+        TravelCheck=ETravelCheck::Done;
     if (bCheckCampDeparture && InField(PC))
     {
         bCheckCampDeparture=false;
@@ -877,7 +907,7 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
             if (auto* Component=Pending.Get()) Component->SetGenerateOverlapEvents(true);
         DeferredTravelOverlaps.Reset();
     }
-    if (CaveProgress) CaveProgress->Tick(PC,bLastInputWasGamepad,DeltaSeconds);
+    if (CaveProgress) CaveProgress->Tick(PC,bLastInputWasGamepad,DeltaSeconds,AreTutorialsSuppressed());
 }
 
 #undef LOCTEXT_NAMESPACE

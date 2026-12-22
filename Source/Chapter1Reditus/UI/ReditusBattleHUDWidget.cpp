@@ -718,6 +718,21 @@ void UReditusBattleHUDWidget::BuildLayout()
     ActionPlacement->SetPosition(FVector2D(0.f,16.f));
     ActionPlacement->SetAutoSize(true);
 
+    // Keep a full gauge visible alongside the current action and any queued notices.
+    UVerticalBox* Alerts=WidgetTree->ConstructWidget<UVerticalBox>();
+    OverdriveWarningText=MakeText(FText::GetEmpty(),25);
+    OverdriveWarningText->SetJustification(ETextJustify::Center);
+    OverdriveWarningText->SetAutoWrapText(true);
+    OverdriveWarningText->SetColorAndOpacity(FSlateColor(FLinearColor(1.f,0.48f,0.16f)));
+    USizeBox* WarningSize=WidgetTree->ConstructWidget<USizeBox>();
+    WarningSize->SetMaxDesiredWidth(820.f);
+    WarningSize->AddChild(OverdriveWarningText);
+    OverdriveWarningFrame=MakeFrame(WarningSize,FMargin(18.f,8.f));
+    OverdriveWarningFrame->SetVisibility(ESlateVisibility::Collapsed);
+    auto* WarningSlot=Alerts->AddChildToVerticalBox(OverdriveWarningFrame);
+    WarningSlot->SetHorizontalAlignment(HAlign_Center);
+    WarningSlot->SetPadding(FMargin(0.f,0.f,0.f,8.f));
+
     NoticeText=MakeText(FText::GetEmpty(),23);
     NoticeText->SetAutoWrapText(true);
     NoticeText->SetJustification(ETextJustify::Center);
@@ -727,7 +742,8 @@ void UReditusBattleHUDWidget::BuildLayout()
     NoticeSize->AddChild(NoticeText);
     NoticeFrame=MakeFrame(NoticeSize,FMargin(20.f,10.f));
     NoticeFrame->SetVisibility(ESlateVisibility::Collapsed);
-    auto* NoticePlacement=DesignCanvas->AddChildToCanvas(NoticeFrame);
+    Alerts->AddChildToVerticalBox(NoticeFrame)->SetHorizontalAlignment(HAlign_Center);
+    auto* NoticePlacement=DesignCanvas->AddChildToCanvas(Alerts);
     NoticePlacement->SetAnchors(FAnchors(0.5f,0.f));
     NoticePlacement->SetAlignment(FVector2D(0.5f,0.f));
     NoticePlacement->SetPosition(FVector2D(0.f,90.f));
@@ -1298,6 +1314,13 @@ void UReditusBattleHUDWidget::UpdateEnemyBadgePositions(const FGeometry& Geometr
         Badge->Stack->SetVisibility(bOnScreen ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
         if (bOnScreen) CastChecked<UCanvasPanelSlot>(Badge->Stack->Slot)->SetPosition(Point);
     }
+}
+
+void UReditusBattleHUDWidget::SetOverdriveWarning(const FText& Label)
+{
+    if (!OverdriveWarningFrame || !OverdriveWarningText) return;
+    if (!OverdriveWarningText->GetText().EqualTo(Label)) OverdriveWarningText->SetText(Label);
+    OverdriveWarningFrame->SetVisibility(Label.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
 void UReditusBattleHUDWidget::SetActionAnnouncement(FText Label,const FSlateBrush& ElementIcon,bool bVisible)

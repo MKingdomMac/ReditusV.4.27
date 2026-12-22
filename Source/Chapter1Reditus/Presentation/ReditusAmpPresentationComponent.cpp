@@ -22,6 +22,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "MaterialShared.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "Particles/ParticleSystem.h"
 #include "UObject/StrongObjectPtr.h"
@@ -179,6 +180,7 @@ void UReditusAmpPresentationComponent::ApplyBattleFocus(float DeltaTime,FMinimal
     Near=FMath::Max(1.f,Near-Padding);Far+=Padding;
     const float Desired=ReditusBattleFocus::FocusDistance(Near,Far);
     const float Alpha=FocusBlendSeconds>0.f ? 1.f-FMath::Exp(-FMath::Max(0.f,DeltaTime)*3.f/FocusBlendSeconds) : 1.f;
+    ReditusBattleFocus::UpdateSharpRange(Near,Far,Alpha,BattleFocusDistance<=0.f,TiltNear,TiltFar);
     BattleFocusDistance=BattleFocusDistance>0.f ? FMath::Lerp(BattleFocusDistance,Desired,Alpha) : Desired;
     auto* Player=UGameplayStatics::GetPlayerController(this,0);
     int32 ViewportWidth=1920,ViewportHeight=1080;
@@ -192,6 +194,28 @@ void UReditusAmpPresentationComponent::ApplyBattleFocus(float DeltaTime,FMinimal
     auto& Settings=POV.PostProcessSettings;
     Settings.bOverride_DepthOfFieldFocalDistance=true;Settings.DepthOfFieldFocalDistance=BattleFocusDistance;
     Settings.bOverride_DepthOfFieldFstop=true;Settings.DepthOfFieldFstop=BattleFocusFStop;
+
+    // A single aperture cannot strongly defocus nearby scenery while protecting
+    // both rows. Apply the extra falloff only outside the current formation.
+    static const auto* Quality=IConsoleManager::Get().FindConsoleVariable(TEXT("r.DepthOfFieldQuality"));
+    const auto* Viewport=GetWorld()->GetGameViewport();
+    if (TiltShiftRadius<=0.f || !Quality || Quality->GetInt()<=0 || !Viewport || !Viewport->EngineShowFlags.DepthOfField) return;
+    if (!TriedTiltShift)
+    {
+        TriedTiltShift=true;
+        if (auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Reditus/AMP/M_BattleTiltShift.M_BattleTiltShift")))
+            BattleTiltShift=UMaterialInstanceDynamic::Create(Material,this);
+    }
+    if (!IsValid(BattleTiltShift)) return;
+    // On the first editor run the shader may still be compiling. Skip the
+    // pass instead of drawing Unreal's fallback post-process material.
+    const auto* Resource=BattleTiltShift->GetMaterialResource(GetWorld()->FeatureLevel.GetValue());
+    if (!Resource || !Resource->HasValidGameThreadShaderMap()) return;
+    BattleTiltShift->SetScalarParameterValue(TEXT("FocusNear"),TiltNear);
+    BattleTiltShift->SetScalarParameterValue(TEXT("FocusFar"),TiltFar);
+    BattleTiltShift->SetScalarParameterValue(TEXT("Radius1080"),FMath::Clamp(TiltShiftRadius,0.f,10.f));
+    BattleTiltShift->SetScalarParameterValue(TEXT("RampDistance"),FMath::Max(1.f,TiltShiftFalloff));
+    Settings.AddBlendable(BattleTiltShift,1.f);
 }
 
 UReditusAmpPresentationComponent::UReditusAmpPresentationComponent()

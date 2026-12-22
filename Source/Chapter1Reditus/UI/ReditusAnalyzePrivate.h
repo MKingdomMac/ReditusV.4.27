@@ -34,7 +34,7 @@ namespace ReditusAnalyze
     FString Elements(const TMap<E,R>& Responses, R Kind)
     {
         static const TCHAR* const Names[]={TEXT("Physical"),TEXT("Water"),TEXT("Earth"),TEXT("Fire"),
-            TEXT("Wind"),TEXT("Dark"),TEXT("Holy"),TEXT("Spirit"),TEXT("Lightning"),TEXT("All")};
+            TEXT("Wind"),TEXT("Dark"),TEXT("Holy"),TEXT("Spirit"),TEXT("Lightning"),TEXT("Quickening")};
         TArray<FString> Matches;
         for (int32 Index=0;Index<UE_ARRAY_COUNT(Names);++Index)
             if (Responses.FindRef(static_cast<E>(Index))==Kind) Matches.Add(Names[Index]);

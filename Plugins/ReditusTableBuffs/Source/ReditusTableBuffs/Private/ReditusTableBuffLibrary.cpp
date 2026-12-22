@@ -922,7 +922,7 @@ namespace
     }
 
     int32 ApplyToRecipients(AActor* Caster, const TArray<AActor*>& Targets, UDataTable* BuffTable, FName BuffID,
-        bool bLegacySelfCast)
+        bool bLegacySelfCast, bool bUnavoidable = false, int32 FixedCycles = 0)
     {
         AActor* Battle = Cast<AActor>(ReadObject(Caster, TEXT("battleController")));
         if (!AliveInBattle(Caster, Battle)) return 0;
@@ -973,7 +973,9 @@ namespace
         // Work on this local row copy. Authored defaults never grow on recast.
         // ClassDefault already adds AMP in BP_BuffBase.AddDuration; do not add
         // it again. UntilCured remains persistent and has no cycle countdown.
-        if (!bLegacy || Row.LegacyDuration == EReditusLegacyBuffDuration::OwnerCycles)
+        if (FixedCycles > 0)
+            Row.OwnerCycles = FixedCycles;
+        else if (!bLegacy || Row.LegacyDuration == EReditusLegacyBuffDuration::OwnerCycles)
             Row.OwnerCycles = ReditusTableBuffRules::CyclesWithAmp(Row.OwnerCycles, ReadCommittedBuffAmp(Caster, Clock));
         const FName EquipmentStatus = EquipmentStatusForTableRow(BuffID, Row, LegacyClass, ImmunityFamily);
         int32 Applied = 0;
@@ -984,8 +986,8 @@ namespace
             Seen.Add(Unit);
             if (Slot == AggroFocusSlot && (!MatchesCatalogueSide(Unit, TEXT("Player")) || ReadBool(Unit, TEXT("Swallowed"))))
                 continue;
-            if (HasEnemyTableImmunity(*Unit, BuffTable, BuffID, EquipmentStatus)) continue;
-            const auto EquipmentResistance = ReadEquipmentResistance(Unit, Battle, EquipmentStatus);
+            if (!bUnavoidable && HasEnemyTableImmunity(*Unit, BuffTable, BuffID, EquipmentStatus)) continue;
+            const auto EquipmentResistance = bUnavoidable ? EEquipmentResistance::Normal : ReadEquipmentResistance(Unit, Battle, EquipmentStatus);
             if (EquipmentResistance == EEquipmentResistance::Immune) continue;
             if (bLegacy)
             {
@@ -995,7 +997,7 @@ namespace
             if (Slot == GuardUpTag && ReadBool(Unit, TEXT("IsProtected"))) continue;
             if (!MatchesCatalogueSide(Caster, Row.Catalogue.AllowedSources) ||
                 !MatchesCatalogueSide(Unit, Row.Catalogue.AllowedTargets)) continue;
-            const float Probability = ReditusTableBuffRules::BuffApplicationChance(
+            const float Probability = bUnavoidable ? 1.f : ReditusTableBuffRules::BuffApplicationChance(
                 Row.ApplicationChancePercent / 100.f, EquipmentResistance);
             if (Probability <= 0.f || (Probability < 1.f && FMath::FRand() >= Probability)) continue;
             int32 SkipEndToken = 0;
@@ -1107,6 +1109,11 @@ int32 UReditusTableBuffLibrary::ApplyBuffByIDToTargets(AActor* Caster, const TAr
     return ApplyToRecipients(Caster, EligibleTargets, BuffTable, BuffID, false);
 }
 
+int32 UReditusTableBuffLibrary::ApplyWebTrapSlow(AActor* Enemy, const TArray<AActor*>& Party, UDataTable* BuffTable)
+{
+    return ApplyToRecipients(Enemy, Party, BuffTable, TEXT("Slow"), false, true, 3);
+}
+
 bool UReditusTableBuffLibrary::PassesLegacyBuffResistanceRoll(
     AActor* Target, TSubclassOf<AActor> BuffClass, float BaseChance, float Roll)
 {
@@ -1193,7 +1200,11 @@ bool UReditusTableBuffLibrary::ApplySkillBuffRows(AActor* Skill, UDataTable* Ski
         // Buffs. A half-selected handle (e.g. Hack's table with no row) must
         // leave ApplyBuffs free to use its existing BP_Confusion fallback.
         bConfigured = true;
-        ApplyToRecipients(Caster, {EligibleTarget}, const_cast<UDataTable*>(Handle.DataTable), Handle.RowName, false);
+        const auto* Effect = Handle.DataTable->FindRow<FReditusTableBuffRow>(Handle.RowName, TEXT("Skill block"), false);
+        // Only the silk trap guarantees Slow. Other Slow sources keep the normal resistance roll.
+        const bool bUnavoidable = ID == TEXT("Webbing") && Handle.RowName == TEXT("Slow");
+        if (!bUnavoidable && Effect && Effect->bPreventedByBlock && ReadBool(EligibleTarget, TEXT("Blocked"))) continue;
+        ApplyToRecipients(Caster, {EligibleTarget}, const_cast<UDataTable*>(Handle.DataTable), Handle.RowName, false, bUnavoidable);
     }
     return bConfigured;
 }

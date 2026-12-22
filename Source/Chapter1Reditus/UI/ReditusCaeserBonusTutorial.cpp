@@ -100,7 +100,7 @@ void UReditusMovementPromptSubsystem::ShowCaeserBonusPrompt(AActor& Attacker, AP
 {
     using namespace ReditusCaeserBonus;
     UWorld* World = Attacker.GetWorld();
-    if (!World || !IsCaeser(Attacker) || !HasBonusAnimation(Attacker) || UGameplayStatics::IsGamePaused(World) ||
+    if (!World || AreTutorialsSuppressed() || !IsCaeser(Attacker) || !HasBonusAnimation(Attacker) || UGameplayStatics::IsGamePaused(World) ||
         CaeserBonusPrompt || TutorialDialogue || bShowingBlockPrompt || IsGuidedInputLocked() ||
         HasCompletedLesson(*World, EReditusTutorialLesson::CaeserBonusAttack))
     {
@@ -288,7 +288,7 @@ void UReditusMovementPromptSubsystem::QueueWeaponMasteryTutorial(AActor& BattleC
     const FText& Title, const FText& Body)
 {
     const UWorld* World = Player.GetWorld();
-    if (!World || Body.IsEmpty() || HasCompletedLesson(*World, EReditusTutorialLesson::WeaponMastery)) return;
+    if (!World || AreTutorialsSuppressed() || Body.IsEmpty() || HasCompletedLesson(*World, EReditusTutorialLesson::WeaponMastery)) return;
     MasteryTutorialController = &BattleController;
     MasteryTutorialEncounter = Cast<AActor>(ReditusCaeserBonus::ReadObject(&BattleController, TEXT("currentBattle")));
     MasteryTutorialPlayer = &Player;

@@ -24,9 +24,9 @@ Use a fresh Blender background process for each generator. Each resets the Blend
 The placement CSVs list mesh key, world X, Y, Z in centimetres, uniform scale, yaw in degrees and group. These are initial positions for reference. The map is authoritative for subsequent edits.
 
 
-## Northwest pass and the southern ruins
+## Northwest Pass
 
-In **DeepHeremus**, search the Outliner for **Northwest Pass**. The road belongs to the always-loaded **NorthernOasis** sublevel. Follow the cracked highway west from the airship dock near (14100, −18270). Three patched sections carry the party onto the pass. The road widens at (9377, −18285), turns north, then winds northwest along the ridge and descends at (−12283, −12958). The bet entrance is around (−6750, −5400). The optional objective is the far cache at (5246, −20213).
+In **DeepHeremus**, search the Outliner for **Northwest Pass**. The road belongs to the always-loaded **NorthernOasis** sublevel. Follow the cracked highway west from the airship dock near (14100, −18270). Three patched sections carry the party onto the pass. The road widens at (9377, −18285), turns north, then winds northwest along the ridge and descends at (−12283, −12958).
 
 [Highway/Pass.py](Highway/Pass.py) reads the original [RidgeRoad.csv](RidgeRoad.csv) in Blender 5 and exports the new road, steam lorry and runabout. [Pass.csv](Highway/Pass.csv) records the finished centerline and half widths in centimetres. Keep the road actor at (−1273, −21145, 723) with zero rotation and unit scale. Its repairs sit between the three original dock spans. The two **Stranded** vehicles and three **West escarpment** sections are separate actors in the persistent level.
 
@@ -34,7 +34,17 @@ The assets live in `/Game/Art/DeepHeremus/Highway`. Both deck materials use [Dus
 
 The movement check used Odin's normal movement input from the easternmost dock span to the western landing. It did not test the optional bet, recalculate navigation or run the rose scenes.
 
-The entrance supplies contain two Medkits. **Find Something Nice** uses the original choice and result scenes. Returning early without the far find leaves an unseen attempt open. The far find grants the Scorpion Rifle. A clean return earns the Angelus Ring. A spotted return closes the bet without the ring. The Scorpion Rifle has its own display name in DT_Equipment.
+## West Salvage Yard · Find Something Nice
+
+At the bottom of Northwest Pass, turn left on screen and walk west between the road and the small rock outcrop. The save point and fast travel are beside the bet at (−15400, −13030). Look for the two pennants on the broken piers and head north through the gate. Take the middle lane through the wrecks or follow the outer road past the machinery. The cache sits in front of the mill at (−21670, −20630). Return through the same gate.
+
+![Two red pennants mark the west yard entrance. The ore mill is at the back, beside the water tower.](WestSalvageYard.png)
+
+The yard is in the **DeepHeremus** persistent level. In the World Outliner, expand **Deep Heremus / West Salvage Yard**. Select **FindSomethingNice** and press **F** for the entrance. Search **WY |** for the scenery. The cover actors have a **YardCover** box that moves with the mesh. Rebuild paths after moving cover or patrol points.
+
+* **Bet** contains the special player start, travel and save actors, supplies, cache, navigation blocker and two triggers. Keep the rectangular **RuinsWatchArea** trigger aligned with the patrol grounds. The return trigger crosses the gate on its south side.
+* **Scenes** contains the original three sequence actors, two cameras and both groups of characters. The camera offsets are on the placed sequence instances. The level Blueprint holds the three player destinations for the start, spotted and clean return scenes.
+* The entrance supplies contain two Medkits. Returning early without the far find leaves an unseen attempt open. The far find grants the Scorpion Rifle. A clean return earns the Angelus Ring. A spotted return closes the bet without the ring. The Scorpion Rifle has its own display name in DT_Equipment.
 
 **RuinsLookout** marks the 18 patrols. [ReditusRuinsMap.cpp](../../Source/Chapter1Reditus/Overworld/ReditusRuinsMap.cpp) reads the current perception angle, range, direction and sight stimulus. The amber map wedge turns red on detection. A fan of 25 horizontal visibility traces estimates cover, so steps and changes in elevation can produce small differences from AI perception. The AI reports the actual sighting. No trigger or loss is inferred from the drawn wedge.
 

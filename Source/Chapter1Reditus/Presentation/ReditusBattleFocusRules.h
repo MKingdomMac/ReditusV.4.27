@@ -20,6 +20,14 @@ namespace ReditusBattleFocus
         return true;
     }
 
+    // The sharp interval expands immediately to follow an attack or an orbit.
+    // Only the empty space left behind by a returning combatant eases back.
+    inline void UpdateSharpRange(float Near,float Far,float Alpha,bool Reset,float& Start,float& End)
+    {
+        Start=Reset ? Near : FMath::Min(Near,FMath::Lerp(Start,Near,Alpha));
+        End=Reset ? Far : FMath::Max(Far,FMath::Lerp(End,Far,Alpha));
+    }
+
     inline float FocusDistance(float Near,float Far)
     { return 2.f*Near*Far/FMath::Max(1.f,Near+Far); }
 

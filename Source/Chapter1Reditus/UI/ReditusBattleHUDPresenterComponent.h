@@ -231,7 +231,7 @@ private:
     void ClearATBListTargeting();
     void UpdateEnemyMenuSlowdown(UObject* Battle,AActor* CommandUnit);
     void ClearEnemyMenuSlowdown();
-    bool ShowExecutingEnemyAction(UObject* Battle);
+    bool ShowExecutingEnemyAction(const TArray<AActor*>& Enemies, AActor*& AnnouncedOverdrive);
     void UpdateEnemyBadges(UObject* Battle,AActor* Target,bool bGroup);
     void RestoreLegacyEnemyComponents();
     void UpdateAggroIndicator(UObject* Battle);

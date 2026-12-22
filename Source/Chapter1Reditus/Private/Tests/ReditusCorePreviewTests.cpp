@@ -1,6 +1,7 @@
 #include "CoreMinimal.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../UI/ReditusCorePreview.h"
+#include "../../UI/ReditusElementIcon.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -30,7 +31,20 @@ bool FReditusCorePreviewTest::RunTest(const FString&)
     ReadCore(TEXT("BucketofBoltsCore"), Bucket);
     TestEqual(TEXT("Bucket core truthfully shows authored lightning weakness"), Bucket.Affinities.FindChecked(E::Lightning), R::Weak);
     const auto Rows = Compare({{E::Lightning, R::Resist}, {E::Fire, R::Absorb}, {E::Water, R::Weak}}, Bucket.Affinities);
-    TestEqual(TEXT("All nine actual damage elements are visible"), Rows.Num(), 9);
+    TestEqual(TEXT("All ten damage elements are visible"), Rows.Num(), 10);
+    TestTrue(TEXT("The core preview includes Quickening"), Rows.ContainsByPredicate([](const auto& Row) { return Row.Element == E::Quickening; }));
+    const auto* AffinityEnum = StaticEnum<E>();
+    const int64 Quickening = static_cast<int64>(E::Quickening);
+    TestEqual(TEXT("Saved affinity slot is stable"), Quickening, int64(9));
+    TestEqual(TEXT("Old short name still loads"), AffinityEnum->GetValueByNameString(TEXT("All")), Quickening);
+    TestEqual(TEXT("Old scoped name still loads"), AffinityEnum->GetValueByNameString(TEXT("EReditusElementAffinity::All")), Quickening);
+    TestEqual(TEXT("Quickening is the new entry name"), AffinityEnum->GetNameStringByValue(Quickening), FString(TEXT("Quickening")));
+    const auto Changed = Compare({{E::Quickening, R::Weak}}, {{E::Quickening, R::Resist}});
+    for (const auto& Row : Changed)
+        TestEqual(TEXT("Only Quickening improves"), Row.Change, Row.Element == E::Quickening ? 1 : 0);
+    for (const auto& Row : Rows)
+        TestNotNull(*FString::Printf(TEXT("Element %d has a HUD texture"), int32(Row.Element)), ReditusElementIcon::Load(int32(Row.Element)));
+    TestNull(TEXT("An invalid element has no texture"), ReditusElementIcon::Load(INDEX_NONE));
     for (const auto& Row : Rows)
     {
         if (Row.Element == E::Lightning) TestEqual(TEXT("Resist to Weak is a drawback"), Row.Change, -1);

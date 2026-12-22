@@ -2,6 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "../../Presentation/ReditusBattleFocusRules.h"
 #include "Misc/AutomationTest.h"
+#include "Materials/MaterialInterface.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusBattleFocusTest,"Reditus.Presentation.BattleSpriteFocus",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -27,6 +28,23 @@ bool FReditusBattleFocusTest::RunTest(const FString&)
     float RotatedNear=TNumericLimits<float>::Max(),RotatedFar=0.f;
     TestTrue(TEXT("Rotated action camera uses its current forward axis"),IncludeBounds(FBox(FVector(-30,620,0),FVector(30,1080,120)),FVector::ZeroVector,FVector::RightVector,RotatedNear,RotatedFar));
     TestEqual(TEXT("Rotated nearest sprite"),RotatedNear,Near);TestEqual(TEXT("Rotated furthest sprite"),RotatedFar,Far);
+    float Start=0.f,End=0.f;
+    UpdateSharpRange(Near,Far,0.25f,true,Start,End);
+    TestEqual(TEXT("Sharp foreground starts at first sprite"),Start,Near);
+    TestEqual(TEXT("Sharp background ends at last sprite"),End,Far);
+    UpdateSharpRange(480.f,1200.f,0.25f,false,Start,End);
+    TestEqual(TEXT("Advancing sprite protected without lag"),Start,480.f);
+    TestEqual(TEXT("Retreating sprite protected without lag"),End,1200.f);
+    UpdateSharpRange(Near,Far,0.25f,false,Start,End);
+    TestTrue(TEXT("Return eases while keeping both rows sharp"),Start>480.f && Start<Near && End<1200.f && End>Far);
+    UpdateSharpRange(680.f,890.f,0.f,true,Start,End);
+    TestTrue(TEXT("New encounter resets the range"),Start==680.f && End==890.f);
+    auto* Lens=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Reditus/AMP/M_BattleTiltShift.M_BattleTiltShift"));
+    if (!TestNotNull(TEXT("Battle tilt-shift material loads"),Lens)) return false;
+    float Value=-1.f;
+    for (const TCHAR* Key:{TEXT("FocusNear"),TEXT("FocusFar"),TEXT("RampDistance"),TEXT("Radius1080")})
+        TestTrue(Key,Lens->GetScalarParameterValue(FMaterialParameterInfo(FName(Key)),Value));
+    TestEqual(TEXT("Material is neutral outside the camera"),Value,0.f);
     return true;
 }
 #endif

@@ -1,11 +1,13 @@
 #include "ReditusMovementPrompt.h"
 
 #include "../ATB/ReditusATBComponent.h"
+#include "../ATB/ReditusStormOpening.h"
 #include "ReditusBattleHUDPresenterComponent.h"
 #include "ReditusBattleHUDInputPolicy.h"
 #include "ReditusBattleHUDWidget.h"
 #include "ReditusTutorialPrivate.h"
 #include "Components/ActorComponent.h"
+#include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TimelineComponent.h"
 #include "Engine/GameInstance.h"
@@ -18,6 +20,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
+#include "ReditusDialoguePresentationWidget.h"
 #include "GameFramework/SaveGame.h"
 #include "HAL/PlatformTime.h"
 #include "Input/Events.h"
@@ -33,6 +36,12 @@ DEFINE_LOG_CATEGORY_STATIC(LogReditusTutorialPrompt, Log, All);
 
 namespace ReditusMovementPrompt
 {
+    static bool DebugEnabled(const APlayerController* PC)
+    {
+        const auto* Debug = IsValid(PC) ? FindFProperty<FBoolProperty>(PC->GetClass(), TEXT("is Debug")) : nullptr;
+        return Debug && Debug->GetPropertyValue_InContainer(PC);
+    }
+
     constexpr double DurationSeconds = 4.5;
     constexpr int32 ViewportZOrder = 30;
     constexpr int32 BlockZOrder = 60;
@@ -144,6 +153,11 @@ public:
         {
             return false;
         }
+        if (Owner->HandleDebugTutorialKey(Event))
+        {
+            bConsumedDebugKey = true;
+            return true;
+        }
         if (!Event.IsRepeat())
         {
             Owner->RecordDevice(Event.GetKey().IsGamepadKey());
@@ -157,6 +171,11 @@ public:
 
     bool HandleKeyUpEvent(FSlateApplication& SlateApp, const FKeyEvent& Event) override
     {
+        if (bConsumedDebugKey && Event.GetKey() == EKeys::Eight)
+        {
+            bConsumedDebugKey = false;
+            return true;
+        }
         if (!CanObserve(SlateApp, Event.GetUserIndex()))
         {
             return false;
@@ -287,6 +306,7 @@ private:
         return false;
     }
 
+    bool bConsumedDebugKey = false;
     TWeakObjectPtr<UReditusMovementPromptSubsystem> Owner;
     TMap<FKey, float> PreviousAnalogValues;
     TMap<FKey, float> PreviousRawAnalogValues;
@@ -323,6 +343,7 @@ void UReditusMovementPromptSubsystem::Initialize(FSubsystemCollectionBase& Colle
 
 void UReditusMovementPromptSubsystem::Deinitialize()
 {
+    if (TutorialNotice.IsValid()) TutorialNotice->RemoveFromParent();
     FWorldDelegates::OnWorldInitializedActors.RemoveAll(this);
     FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
     ClosePromotion();
@@ -355,9 +376,93 @@ void UReditusMovementPromptSubsystem::RegisterInputObserver()
     }
 }
 
+bool UReditusMovementPromptSubsystem::AreTutorialsSuppressed() const
+{
+    const auto* Local = GetLocalPlayer();
+    return bSkipDebugTutorials && Local && GetWorld() &&
+        ReditusMovementPrompt::DebugEnabled(Local->GetPlayerController(GetWorld()));
+}
+
+bool UReditusMovementPromptSubsystem::HandleDebugTutorialKey(const FKeyEvent& Event)
+{
+    // Ctrl+Alt+1 is already the debug party change. Consume our chord before
+    // a focused lesson, the attack shortcuts, or the field bindings see it.
+    if (Event.GetKey() != EKeys::Eight || !Event.IsControlDown() || !Event.IsAltDown() ||
+        Event.IsShiftDown() || Event.IsCommandDown() || !GetWorld()) return false;
+    auto* PC = GetLocalPlayer()->GetPlayerController(GetWorld());
+    if (!ReditusMovementPrompt::DebugEnabled(PC)) return false;
+    if (Event.IsRepeat()) return true;
+    bSkipDebugTutorials = !bSkipDebugTutorials;
+    if (bSkipDebugTutorials) StopActiveTutorials();
+    UE_LOG(LogReditusTutorialPrompt, Display, TEXT("Debug tutorials %s"), bSkipDebugTutorials ? TEXT("off") : TEXT("on"));
+    if (TutorialNotice.IsValid()) TutorialNotice->RemoveFromParent();
+    if (auto* Notice = CreateWidget<UReditusMovementPromptWidget>(PC))
+    {
+        Notice->SetFieldPrompt(bSkipDebugTutorials ?
+            NSLOCTEXT("ReditusDebug", "LessonsOff", "Tutorials off for this session") :
+            NSLOCTEXT("ReditusDebug", "LessonsOn", "Tutorials on"), FText::FromString(TEXT("Ctrl + Alt + 8")));
+        Notice->SetVisibility(ESlateVisibility::HitTestInvisible);
+        // The field card anchors to the bottom of its allotted region. Keep
+        // this notice above the combat command bar at every viewport size.
+        Notice->SetAnchorsInViewport(FAnchors(0.f, 0.f, 1.f, .24f));
+        Notice->AddToPlayerScreen(500);
+        TutorialNotice = Notice;
+        TutorialNoticeUntil = FPlatformTime::Seconds() + 2.0;
+    }
+    return true;
+}
+
+void UReditusMovementPromptSubsystem::StopActiveTutorials()
+{
+    if (auto* Opening = ReditusStorm::InWorld(GetWorld())) ReditusStorm::End(Opening->Clock.Get());
+    EndFieldLesson();
+    auto* HUD = GuidedHUD.Get();
+    const bool bRestoreFocus = IsGuidedInputLocked();
+    ResetFirstBattleTutorial();
+    if (bRestoreFocus && IsValid(HUD) && HUD->IsInViewport() && HUD->GetOwningPlayer())
+        HUD->SetUserFocus(HUD->GetOwningPlayer());
+    MasteryTutorialController.Reset();
+    bTeachingBonusAttack = false;
+    // Do not cancel a bonus the player already earned.
+    if (CaeserBonusPrompt) ResetCaeserBonusAttack(true);
+    // The held impact is the actual attack. Resume it once, without granting
+    // a free block or recording completion of the lesson.
+    const auto Bite = HeldBite;
+    CancelBlockTutorial();
+    DismissPrompt();
+    CloseTutorialDialogue(true);
+    Bite.ExecuteIfBound();
+}
+
+void UReditusMovementPromptSubsystem::AdvanceLegacyTutorial(APlayerController& Player)
+{
+    // These linear tips use the old dialogue system. Advance normally so the
+    // Blueprint still returns control, fires its events and closes its trigger.
+    const auto* Field = FindFProperty<FObjectPropertyBase>(Player.GetClass(), TEXT("DialogueWidget"));
+    auto* Dialogue = Field ? Cast<UUserWidget>(Field->GetObjectPropertyValue_InContainer(&Player)) : nullptr;
+    if (!IsValid(Dialogue) || !Dialogue->IsInViewport() || Dialogue->GetOwningPlayer() != &Player) return;
+    const auto* Source = FindFProperty<FObjectPropertyBase>(Dialogue->GetClass(), TEXT("InDialogue"));
+    auto* Asset = Source ? Source->GetObjectPropertyValue_InContainer(Dialogue) : nullptr;
+    if (!IsValid(Asset)) return;
+    const FString Path = Asset->GetOutermost()->GetName();
+    if (!Path.StartsWith(TEXT("/Game/DialogueSystem/CodeSpartanDialogues/Tutorial/")) &&
+        !Path.StartsWith(TEXT("/Game/DialogueSystem/CodeSpartanDialogues/BattleTutorial/"))) return;
+    auto* Root = Cast<UPanelWidget>(Dialogue->GetRootWidget());
+    if (!Root) return;
+    for (int32 i = 0; i < Root->GetChildrenCount(); ++i)
+    {
+        auto* Skin = Cast<UReditusDialoguePresentationWidget>(Root->GetChildAt(i));
+        if (!Skin) continue;
+        // Same guarded handler as the Advance button. It refuses choices.
+        auto* Advance = Skin->FindFunction(TEXT("Advance"));
+        if (Advance && Advance->NumParms == 0) Skin->ProcessEvent(Advance, nullptr);
+        return;
+    }
+}
+
 void UReditusMovementPromptSubsystem::ShowPrompt(APlayerController& OwningController)
 {
-    if (bShowingBlockPrompt || !EnsurePrompt(OwningController))
+    if (AreTutorialsSuppressed() || bShowingBlockPrompt || !EnsurePrompt(OwningController))
     {
         return;
     }
@@ -419,6 +524,7 @@ bool UReditusMovementPromptSubsystem::DisplayPrompt(APlayerController& OwningCon
 
 void UReditusMovementPromptSubsystem::ArmBlockTutorial(AActor& BattleController, APlayerController& OwningController)
 {
+    if (AreTutorialsSuppressed()) return;
     UWorld* World = BattleController.GetWorld();
     if (!World || World != OwningController.GetWorld())
     {
@@ -671,6 +777,7 @@ void UReditusMovementPromptSubsystem::ResolveBlockTutorialBite(AActor& Defender,
 
 void UReditusMovementPromptSubsystem::RecordTutorialCompletion(UWorld& World, EReditusTutorialLesson Lesson)
 {
+    if (AreTutorialsSuppressed()) return;
     auto& Entry = Completions[static_cast<uint8>(Lesson)];
     Entry.World = &World;
     Entry.Save = ReditusMovementPrompt::FindStorySave(World);
@@ -743,6 +850,7 @@ bool UReditusMovementPromptSubsystem::ShowBattleTutorialDialogue(AActor& BattleC
     APlayerController& OwningController, const FText& Title, const FText& Message,
     const FReditusBattleTutorialContinued& OnContinued, bool bShowShield, int32 StaminaExampleMax)
 {
+    if (AreTutorialsSuppressed()) return false;
     auto* HUD = ReditusMovementPrompt::FindLiveBattleHUD(BattleController, OwningController);
     RegisterInputObserver();
     if (!HUD || !InputObserver.IsValid() || TutorialDialogue || Message.IsEmpty())
@@ -1003,6 +1111,17 @@ bool UReditusMovementPromptSubsystem::HandleHeldBlockKey(const FKey& Key, bool b
 
 void UReditusMovementPromptSubsystem::TickPrompt()
 {
+    if (TutorialNotice.IsValid() && FPlatformTime::Seconds() >= TutorialNoticeUntil)
+    {
+        TutorialNotice->RemoveFromParent();
+        TutorialNotice.Reset();
+    }
+    const bool bSkip = AreTutorialsSuppressed();
+    if (bSkip && FPlatformTime::Seconds() >= NextTutorialAdvance)
+    {
+        NextTutorialAdvance = FPlatformTime::Seconds() + 0.1;
+        AdvanceLegacyTutorial(*GetLocalPlayer()->GetPlayerController(GetWorld()));
+    }
     if (BlockBattleController.IsValid() && BlockPlayer.IsValid() &&
         BlockBattleController->GetWorld() == BlockPlayer->GetWorld() && !bBlockBattleAttached)
     {
@@ -1031,7 +1150,7 @@ void UReditusMovementPromptSubsystem::TickPrompt()
         CloseTutorialDialogue(false);
     }
     TickCaeserTutorials();
-    if (!IsValid(CaeserBonusPrompt)) TickFirstBattleTutorial();
+    if (!bSkip && !IsValid(CaeserBonusPrompt)) TickFirstBattleTutorial();
     if (!ActivePrompt)
     {
         return;

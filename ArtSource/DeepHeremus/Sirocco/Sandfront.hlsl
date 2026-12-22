@@ -79,7 +79,9 @@ float thin = saturate(1. - 3.3*mass);
 float scatter = (facing*.55 + .28*thin + .17*rim) * (.39+.61*backlit)
                 *smoothstep(.24,.65,h)*smoothstep(.04,.52,density);
 float3 haze = dust + Scattering*float3(1.62,.92,.29)*scatter;
-float3 result = Sunlight*haze;
+// Match the moving billow coordinates. Lightning and opacity are independent.
+float3 windN = UnpackNormalMap(Texture2DSample(DH_SandFlowNormal,DH_SandFlowNormalSampler,q)).xyz;
+float3 result = Sunlight*haze*(1.0+clamp(ReliefGain,0.,2.)*dot(windN.xy,float2(-.29,.16)));
 float opacity = saturate(density*edge*Thickness*(.89+.11*ground));
 
 // Stagger discharges along the horizon. Timing and position are constant
