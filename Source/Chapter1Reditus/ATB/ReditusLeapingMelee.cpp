@@ -9,6 +9,9 @@
 bool UReditusLeapingMelee::UseMeleeLeap(USceneComponent* MovingMesh, FVector Destination, bool Forward)
 {
     AActor* Owner = IsValid(MovingMesh) ? MovingMesh->GetOwner() : nullptr;
+    // BP_UnitBase completes OnMovedToTarget when this returns true. A stationary
+    // attacker needs that callback on both legs, without translating its mesh.
+    if (Owner && Owner->ActorHasTag(TEXT("Reditus.AttackInPlace"))) return true;
     const auto* Component = Owner ? Owner->FindComponentByClass<UPaperZDAnimationComponent>() : nullptr;
     auto* Leap = Component ? Cast<UReditusLeapingMelee>(Component->GetAnimInstance()) : nullptr;
     if (!Leap || !Leap->LeapSequence) return false;
@@ -60,8 +63,9 @@ void UReditusLeapingMelee::OnTick_Implementation(float DeltaSeconds)
     // Stay in reach for the full contact key, including at 30 fps.
     const float T = Player->GetCurrentPlaybackTime();
     const float Length = LeapSequence->GetTotalDuration();
-    // One 20 ms crouch, two ticks on the bite, then land on the last pose.
-    const float Depart = FMath::Min(.02f, Contact * .5f);
+    // Hold the opening crouch for the block cue. Keep the actual pounce
+    // at its original 120 ms and the return aligned to the landing art.
+    const float Depart = FMath::Max(0.f, Contact - .12f);
     const float Rebound = Contact + .04f;
     const float Land = Length - .04f;
     if (T >= Land)

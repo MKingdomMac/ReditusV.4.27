@@ -91,6 +91,7 @@ public:
     UReditusEarthSlamAction();
     UFUNCTION(BlueprintPure, Category="Reditus|Battle") static bool IsEarthSlamActive(AActor* Caster);
     UFUNCTION(BlueprintCallable, Category="Reditus|Battle") static void LandEarthSlam(AActor* Caster);
+    static bool WarnDefenders(AActor* Caster);
     virtual void BeginPlay() override;
     virtual void OnUnregister() override;
     virtual void TickComponent(float DeltaTime, ELevelTick Tick, FActorComponentTickFunction* Function) override;
@@ -144,6 +145,7 @@ private:
     bool bWebbing = false;
     bool bWebLanded = false;
     bool bTimedImpact = false;
+    bool bWarned = false;
     bool WaitingForRelease = false;
     TWeakObjectPtr<AActor> Projectile;
     TWeakObjectPtr<AActor> Target;

@@ -11,7 +11,7 @@ public class Chapter1Reditus : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "UMG", "Slate", "SlateCore", "Paper2D", "Pixel2D", "PaperZD" });
 
-        PrivateDependencyModuleNames.AddRange(new string[] { "ReditusQuestNPC", "ReditusTableBuffs", "AIModule", "MinimapPlugin", "ProceduralMeshComponent" });
+        PrivateDependencyModuleNames.AddRange(new string[] { "ReditusQuestNPC", "ReditusTableBuffs", "AIModule", "LevelSequence", "MovieScene", "DialoguePlugin", "MinimapPlugin", "ProceduralMeshComponent" });
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
@@ -22,3 +22,5 @@ public class Chapter1Reditus : ModuleRules
 		// To include OnlineSubsystemSteam, add it to the plugins section in your uproject file with the Enabled attribute set to true
 	}
 }
+
+

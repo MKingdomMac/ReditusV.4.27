@@ -1,6 +1,7 @@
 #include "ReditusQuestSubsystem.h"
 #include "ReditusQuestCatalog.h"
 #include "ReditusQuestUI.h"
+#include "LevelSequencePlayer.h"
 #include "ReditusQuestClock.h"
 #include "ReditusQuestMarkerPolicy.h"
 #include "ReditusQuestItemRouting.h"
@@ -766,6 +767,11 @@ void UReditusQuestSubsystem::NotifyQuest(FDataTableRowHandle Quest, EReditusQues
         PendingHUDNotices.Add(Notice);
 }
 
+void UReditusQuestSubsystem::DeferQuestNoticesForSequence(ULevelSequencePlayer* Player)
+{
+    NoticeSequence = Player;
+}
+
 void UReditusQuestSubsystem::UpdateQuestHUD(UWorld* World)
 {
     if (!ShowQuestNotifications) PendingHUDNotices.Reset();
@@ -794,6 +800,11 @@ void UReditusQuestSubsystem::UpdateQuestHUD(UWorld* World)
         NotificationLayer = Layer;
         NotificationViewport = Viewport;
         NotificationView = View;
+    }
+    if (const auto* Scene = NoticeSequence.Get())
+    {
+        if (Scene->GetWorld() == World && (Scene->IsPlaying() || Scene->IsPaused())) return;
+        NoticeSequence.Reset();
     }
     for (const auto& Notice : PendingHUDNotices) View->Enqueue(Notice);
     PendingHUDNotices.Reset();

@@ -1,4 +1,10 @@
 #include "ReditusATBComponent.h"
+#include "Components/TimelineComponent.h"
+#include "Pixel2DAnimInstance.h"
+#include "Pixel2DAnimNode_AssetSprite.h"
+#include "Pixel2DComponent.h"
+#include "PaperFlipbook.h"
+#include "ReditusBlockNotify.h"
 #include "../ReditusWebTrap.h"
 #include "../ReditusDifficultyRules.h"
 #include "../ReditusSkillRequirements.h"
@@ -1671,10 +1677,136 @@ void UReditusATBComponent::DispatchActionWhenReady(int32 ActionToken, double Ela
     OnExecuteActionRequested.Broadcast(Copy);
 }
 
+void UReditusATBComponent::WarnAttackTargets(AActor* BattleController)
+{
+    auto* Target = Cast<AActor>(ReadObject(BattleController, TEXT("currentTargetUnit")));
+    if (!IsLegacyPlayer(Target)) return;
+    auto* Skill = ReadObject(BattleController, TEXT("currentSkill"));
+    const auto* Single = IsValid(Skill) ? FindFProperty<FBoolProperty>(Skill->GetClass(), TEXT("OneUnitAttack?")) : nullptr;
+    if (Single && !Single->GetPropertyValue_InContainer(Skill))
+    {
+        auto* Battle = ReadObject(BattleController, TEXT("currentBattle"));
+        if (Battle)
+        {
+            for (auto* Player : ActorList(Battle, TEXT("playerUnits"))) ShowBlockCue(BattleController, Player);
+            return;
+        }
+    }
+    ShowBlockCue(BattleController, Target);
+}
+
+bool UReditusATBComponent::ShowBlockCue(AActor* BattleController, AActor* Defender)
+{
+    auto* Attacker = Cast<AActor>(ReadObject(BattleController, TEXT("currentAttackingUnit")));
+    if (!IsValid(Attacker) || IsLegacyPlayer(Attacker) || !IsLegacyPlayer(Defender) ||
+        ReadObject(Defender, TEXT("battleController")) != BattleController ||
+        ReadNumber(Defender, TEXT("currentHP"), 0) <= 0 || ReadBool(Defender, TEXT("Swallowed"))) return false;
+
+    // Use the defender's per-unit head marker so flying and mounted characters
+    // keep the same clearance as their own targeting icon. Never use the attacker.
+    auto* Anchor = Cast<USceneComponent>(ReadObject(Defender, TEXT("TargetIconWidget")));
+    if (!IsValid(Anchor)) Anchor = Cast<USceneComponent>(ReadObject(Defender, TEXT("AggroIndicator")));
+    if (!IsValid(Anchor)) Anchor = Defender->GetRootComponent();
+    auto* Template = GetDefault<UReditusBlockNotify>()->ExclamationMark;
+    if (!IsValid(Anchor) || !Template || !Defender->GetWorld()) return false;
+
+    // Several simultaneous projectiles can share one block window.
+    auto* Clock = BattleController->FindComponentByClass<UReditusATBComponent>();
+    const float Now = Defender->GetWorld()->GetTimeSeconds();
+    if (Clock)
+    {
+        if (const float* Last = Clock->LastBlockCues.Find(Defender))
+            if (Now - *Last < .05f) return true;
+    }
+    const FVector Location = Anchor->GetComponentLocation() + FVector(0.f, 0.f, 12.f);
+    auto* Mark = UGameplayStatics::SpawnEmitterAttached(Template, Anchor, NAME_None, Location,
+        FRotator::ZeroRotator, FVector(2.f), EAttachLocation::KeepWorldPosition, true);
+    if (Mark && Clock) Clock->LastBlockCues.Add(Defender, Now);
+    return Mark != nullptr;
+}
+
+namespace
+{
+    // These older attacks resolve damage from movement completion, before
+    // an animation contact notify could fire. Only count the attacking leg.
+    UTimelineComponent* ContactMove(AActor* Actor, UObject* Skill)
+    {
+        if (!IsValid(Skill) || !ReadBool(Actor, TEXT("JumpAttack"))) return nullptr;
+        const FName Class = Skill->GetClass()->GetFName();
+        if (Class != TEXT("BP_SleepFang_C") && Class != TEXT("BP_SharkAttack_C") &&
+            Class != TEXT("BP_Consume_C")) return nullptr;
+        auto* Move = Cast<UTimelineComponent>(ReadObject(Actor, TEXT("MoveOverTime")));
+        return Move && Move->IsPlaying() && Move->GetPlayRate() > 0.f ? Move : nullptr;
+    }
+
+    // Original Aranea, Slave Crown and the training dummy call HeremusMelee
+    // directly on these contacts. Other Pixel2D tracks own their block events.
+    const FPixel2DAnimNode_AssetSprite* LegacyContactNode(AActor* Actor)
+    {
+        auto* Sprite = Actor->FindComponentByClass<UPixel2DComponent>();
+        const auto* Anim = Sprite ? Sprite->AnimScriptInstance : nullptr;
+        if (!Anim || !Sprite->GetFlipbook()) return nullptr;
+        const FName Class = Anim->GetClass()->GetFName();
+        if (Class != TEXT("BP_AraneaBattleAnim_C") && Class != TEXT("BP_SlaveCrownAnim_C") &&
+            Class != TEXT("Bp_BattleDummyAnimInstance_C")) return nullptr;
+        for (TFieldIterator<FStructProperty> It(Anim->GetClass()); It; ++It)
+        {
+            if (It->Struct != FPixel2DAnimNode_AssetSprite::StaticStruct()) continue;
+            const auto* Node = It->ContainerPtrToValuePtr<FPixel2DAnimNode_AssetSprite>(Anim);
+            if (Node->AssetFlipbook == Sprite->GetFlipbook() && Node->NotifyEvents.Num()) return Node;
+        }
+        return nullptr;
+    }
+}
+
+void UReditusATBComponent::UpdateBlockCue()
+{
+    auto* Attacker = Cast<AActor>(ReadObject(GetOwner(), TEXT("currentAttackingUnit")));
+    auto* Target = Cast<AActor>(ReadObject(GetOwner(), TEXT("currentTargetUnit")));
+    if (!IsValid(Attacker) || IsLegacyPlayer(Attacker) || !IsLegacyPlayer(Target))
+    {
+        CueAttacker.Reset();
+        return;
+    }
+    UObject* Track = nullptr;
+    float Time = 0.f, Next = TNumericLimits<float>::Max();
+    if (auto* Move = ContactMove(Attacker, ReadObject(GetOwner(), TEXT("currentSkill"))))
+    {
+        Track = Move;
+        Time = Move->GetPlaybackPosition() / Move->GetPlayRate();
+        Next = Move->GetTimelineLength() / Move->GetPlayRate();
+    }
+    else if (const auto* Node = LegacyContactNode(Attacker))
+    {
+        Track = Node->AssetFlipbook;
+        Time = Node->RelativeTimeInFlipbook;
+        for (const auto& Key : Node->NotifyEvents)
+        {
+            if (!Key.bEnabled || (Key.NotifyName != TEXT("SlaveCrownAttack") &&
+                Key.NotifyName != TEXT("DummyParryWindow"))) continue;
+            const float Contact = Key.NormalisedTriggerOffset * Node->AssetFlipbook->GetTotalDuration();
+            if (Contact > Time) Next = FMath::Min(Next, Contact);
+        }
+    }
+    if (Attacker != CueAttacker.Get() || CueSequence.Get() != Track || Time < LastCuePlayback)
+    {
+        CueAttacker = Attacker;
+        CueSequence = Track;
+        LastWarnedImpact = -1.f;
+    }
+    LastCuePlayback = Time;
+    if (Next > Time && Next > LastWarnedImpact && Next - Time <= BlockCueLead)
+    {
+        WarnAttackTargets(GetOwner());
+        LastWarnedImpact = Next;
+    }
+}
+
 void UReditusATBComponent::TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime,TickType,ThisTickFunction);
     if (!bRunning || IsBattleClockPaused()) return;
+    UpdateBlockCue();
     const uint64 TickEpoch=ClockEpoch;
     auto* Lesson=ReditusStorm::Find(this);
     if (Lesson && (!UnitAlive(Lesson->Airloft.Get()) || !UnitAlive(Lesson->Caeser.Get()) ||

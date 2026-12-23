@@ -437,6 +437,18 @@ public:
 			ToolTip = "Vertical offset from the Pixel2D component's authored relative Z. Positive raises the visual; negative lowers it. Apply during enemy initialization."))
 	float Pixel2DZOffset = 0.0f;
 
+	/** Scale relative to the authored battle sprite. Does not change the battle slot or collision. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation", meta = (ClampMin = "0.1", ClampMax = "8.0"))
+	float BattleSpriteScale = 1.0f;
+
+	/** Visual offset along the battle stage X axis, in cm. The actor remains at its normal slot. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation", meta = (DisplayName = "Pixel2D X Offset", Units = "cm"))
+	float Pixel2DXOffset = 0.0f;
+
+	/** Complete forward and return movement in place while preserving attack notifies and block timing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat")
+	bool bAttackInPlace = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile Sockets")
 	FName ProjectileSocketName1 = NAME_None;
 

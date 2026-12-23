@@ -1,4 +1,6 @@
 #include "ReditusProjectileLibrary.h"
+#include "ReditusPartyFire.h"
+#include "../ATB/ReditusATBComponent.h"
 #include "Engine/DataTable.h"
 #include "Camera/PlayerCameraManager.h"
 #include "PaperFlipbook.h"
@@ -254,6 +256,16 @@ UReditusEarthSlamAction* UReditusEarthSlamAction::Current(AActor* Caster)
 bool UReditusEarthSlamAction::IsEarthSlamActive(AActor* Caster)
 {
     return Current(Caster) != nullptr;
+}
+
+bool UReditusEarthSlamAction::WarnDefenders(AActor* Caster)
+{
+    auto* Action = Current(Caster);
+    if (!Action) return false;
+    auto* Battle = Cast<AActor>(ReditusProjectilePrivate::Object(Caster, TEXT("battleController")));
+    if (!Action->bLanded)
+        for (const auto& Target : Action->Targets) UReditusATBComponent::ShowBlockCue(Battle, Target.Get());
+    return true;
 }
 
 void UReditusEarthSlamAction::LandEarthSlam(AActor* Caster)
@@ -549,6 +561,7 @@ void UReditusTableProjectileAction::LaunchPartyFire(AActor* Caster, UPaperFlipbo
     Projectile = UReditusProjectileLibrary::SpawnTableProjectile(this, ID, FTransform(Pose.GetRotation(), FireOrigin), FireTargets[0].Get());
     if (!Projectile.IsValid()) { Finish(false); return; }
 
+    Projectile->SetActorEnableCollision(false);
     // Only this action moves the bottle. Starting the single-target Blueprint
     // movement too would home in on one hero and trigger a second impact.
     const float Speed = Number(Projectile->GetClass(), Projectile.Get(), TEXT("speed"), 800.f);
@@ -567,6 +580,13 @@ void UReditusTableProjectileAction::AdvancePartyFire()
     using namespace ReditusProjectilePrivate;
     auto* Shot = Projectile.Get();
     if (!Shot || FireDuration <= 0.f) { Finish(false); return; }
+    // The arc is driven here, so the old straight-flight overlap cannot time it.
+    if (!bWarned && Elapsed < FireDuration && FireDuration - Elapsed <= UReditusATBComponent::BlockCueLead)
+    {
+        auto* Battle = Cast<AActor>(Object(GetOwner(), TEXT("battleController")));
+        for (const auto& Defender : FireTargets) UReditusATBComponent::ShowBlockCue(Battle, Defender.Get());
+        bWarned = true;
+    }
     const float T = FMath::Min(1.f, Elapsed / FireDuration);
     FVector Position = FMath::Lerp(FireOrigin, FireLanding, T);
     Position.Z += 4.f * T * (1.f - T) * 132.f;
@@ -610,6 +630,8 @@ void UReditusTableProjectileAction::AdvancePartyFire()
             Flash->SetLifeSpan(FMath::Max(.01f, FireBurst->GetTotalDuration()));
         }
     }
+    if (auto* Pool = GetWorld()->SpawnActor<AReditusPartyFire>(FireLanding, FRotator::ZeroRotator))
+        Pool->Spread(FireTargets);
     DealAreaDamage(GetOwner(), FireTargets, [this] {
         return !Finished && Object(Object(GetOwner(), TEXT("battleController")), TEXT("currentSkill")) == GetOwner();
     });
@@ -674,6 +696,9 @@ void UReditusTableProjectileAction::Launch(AActor* Caster, FVector Offset)
     const FVector Start = Transform.GetLocation();
     Projectile = UReditusProjectileLibrary::SpawnTableProjectile(this, ID, Transform, Target.Get());
     if (!Projectile.IsValid()) { UE_LOG(LogTemp, Warning, TEXT("Projectile row %s unavailable; no flight visual."), *ID.ToString()); Finish(!bTimedImpact); return; }
+    // Timed shots use the timeline's OnProjectileHit delegate. Avoid a second
+    // overlap warning (or a warning on a bystander) during this flight.
+    if (bTimedImpact) Projectile->SetActorEnableCollision(false);
     if (MaximumFlightSeconds <= 0.f)
         MaximumFlightSeconds = FVector::Distance(Start, ReditusProjectilePrivate::HitLocation(Target.Get())) / FMath::Max(1.f, ReditusProjectilePrivate::Number(Projectile->GetClass(), Projectile.Get(), TEXT("speed"), 600.f)) + 2.f;
     if (!ReditusProjectilePrivate::Bind(Projectile.Get(), TEXT("OnProjectileHit"), this, GET_FUNCTION_NAME_CHECKED(UReditusTableProjectileAction, Complete)))
@@ -742,7 +767,7 @@ void UReditusTableProjectileAction::TickComponent(float Dt, ELevelTick Tick, FAc
         if (Elapsed >= .32f) EndCast();
         if (bPartyFire) { AdvancePartyFire(); return; }
         if (bWebbing) { AdvanceWeb(); return; }
-        if (!Projectile.IsValid() || Elapsed >= FMath::Max(.1f, MaximumFlightSeconds)) Finish(!bTimedImpact);
+        if (!Projectile.IsValid() || Elapsed >= FMath::Max(.1f, MaximumFlightSeconds)) { Finish(!bTimedImpact); return; }
     }
 }
 

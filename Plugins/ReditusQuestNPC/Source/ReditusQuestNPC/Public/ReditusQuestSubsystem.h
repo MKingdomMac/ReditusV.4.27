@@ -33,6 +33,8 @@ class REDITUSQUESTNPC_API UReditusQuestSubsystem : public UGameInstanceSubsystem
 {
     GENERATED_BODY()
 public:
+    // Hold queued notices through an external story sequence, including dialogue pauses.
+    void DeferQuestNoticesForSequence(ULevelSequencePlayer* Player);
     virtual void Tick(float DeltaTime) override;
     virtual bool IsTickable() const override;
     virtual UWorld* GetTickableGameObjectWorld() const override;
@@ -205,6 +207,7 @@ private:
     UPROPERTY(Transient) TArray<FDataTableRowHandle> AddedNotices;
     UPROPERTY(Transient) TArray<FDataTableRowHandle> CompletedNotices;
     UPROPERTY(Transient) TArray<FReditusQuestNotification> PendingHUDNotices;
+    TWeakObjectPtr<ULevelSequencePlayer> NoticeSequence;
     TWeakObjectPtr<UReditusQuestNotificationsWidget> NotificationView;
     TWeakObjectPtr<UGameViewportClient> NotificationViewport;
     TWeakPtr<SWidget> NotificationLayer;

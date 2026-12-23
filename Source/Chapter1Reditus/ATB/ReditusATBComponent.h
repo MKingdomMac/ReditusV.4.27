@@ -234,6 +234,10 @@ public:
     UFUNCTION(BlueprintPure,Category="Reditus|ATB|Enemy AMP")
     static int32 ScaleEnemyAmpDamage(AActor* BattleController, AActor* Attacker, int32 Damage);
 
+    // Shares the unit Blueprint's authored exclamation effect with timed actions.
+    static void WarnAttackTargets(AActor* BattleController);
+    static bool ShowBlockCue(AActor* BattleController, AActor* Defender);
+    static constexpr float BlockCueLead = .30f;
 private:
     friend class FReditusATBConfusionTest;
     friend class FReditusCaveTest;
@@ -260,6 +264,12 @@ private:
     bool bRunning = false;
     bool bStopping = false;
     int32 NextUnitID = 1;
+    void UpdateBlockCue();
+    TWeakObjectPtr<UObject> CueSequence;
+    TMap<TWeakObjectPtr<AActor>, float> LastBlockCues;
+    TWeakObjectPtr<AActor> CueAttacker;
+    float LastCuePlayback = -1.f;
+    float LastWarnedImpact = -1.f;
     uint64 ClockEpoch = 0;
     double PulseElapsed = 0.0;
     AActor* ResolveActor(int32 UnitID) const;
