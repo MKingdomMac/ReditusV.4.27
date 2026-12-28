@@ -1,0 +1,12 @@
+// Masked Paper2D colour. Keep parallax in world space without a camera dependency.
+float3 paint=Pixels.rgb;
+float depth=smoothstep(3030.,6300.,-Location.y);
+float luma=dot(paint,float3(.245,.63,.125));
+// Fold highly saturated stock greens into the same yellow-green ramp.
+float emerald=smoothstep(.11,.38,paint.g-paint.r*1.36);
+paint=lerp(paint,luma*float3(.70,.87,.305),emerald*.93);
+paint=lerp(paint,luma.xxx,.13*depth)*Tint.rgb;
+float dapple=saturate(.48+.5*sin(Location.x*.006+Location.y*.009)+.23*cos(Location.z*.039+Location.x*.018));
+paint*=lerp(.84,1.07,dapple);
+float3 air=lerp(float3(.109,.133,.09),float3(.163,.224,.207),depth);
+return lerp(paint,air,.04+.61*depth);

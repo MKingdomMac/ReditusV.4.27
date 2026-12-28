@@ -4,6 +4,7 @@
 #include "LevelSequencePlayer.h"
 #include "ReditusQuestClock.h"
 #include "ReditusQuestMarkerPolicy.h"
+#include "ReditusQuestSequenceGate.h"
 #include "ReditusQuestItemRouting.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
@@ -12,6 +13,7 @@
 #include "GameFramework/SaveGame.h"
 #include "Kismet/GameplayStatics.h"
 #include "UObject/StructOnScope.h"
+#include "UObject/UObjectHash.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/Layout/SBox.h"
 #include <algorithm>
@@ -23,6 +25,20 @@ namespace
     std::string Narrow(const FString& Value) { return std::string(TCHAR_TO_UTF8(*Value)); }
     FString Wide(const std::string& Value) { return FString(UTF8_TO_TCHAR(Value.c_str())); }
     std::string Identifier(FName Value) { return Narrow(Value.ToString().ToLower()); }
+    bool PickupDialogueOpen(UWorld* World)
+    {
+        // This standalone widget opens after the pickup has already reported the quest event.
+        auto* Class = FindObject<UClass>(nullptr,
+            TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/UI/Dialogues/BP_ItemObtainDialogue.BP_ItemObtainDialogue_C"));
+        if (!Class) return false;
+        TArray<UObject*> Widgets;
+        GetObjectsOfClass(Class, Widgets);
+        for (auto* Object : Widgets)
+            if (const auto* Widget = Cast<UUserWidget>(Object))
+                if (IsValid(Widget) && Widget->GetWorld() == World && Widget->IsInViewport() && Widget->IsVisible())
+                    return true;
+        return false;
+    }
     EReditusQuestState State(ReditusQuestRuntime::State Value)
     {
         using S = ReditusQuestRuntime::State;
@@ -230,6 +246,15 @@ bool UReditusQuestSubsystem::RefreshQuestInventory(APlayerController* Player)
     FlushChanges(); return Any;
 }
 
+namespace CampJournal
+{
+    static const FName Parent(TEXT("Story_SideQuests_RediitCamp_BP_QuestMountUp"));
+    static bool IsParent(const FDataTableRowHandle& Row)
+    {
+        return Row.RowName == Parent && Row.DataTable && Row.DataTable->GetFName() == TEXT("DT_QuestCatalog");
+    }
+}
+
 bool UReditusQuestSubsystem::ReadQuest(FDataTableRowHandle Quest, FReditusQuestSnapshot& Snapshot)
 {
     Snapshot = FReditusQuestSnapshot();
@@ -237,7 +262,8 @@ bool UReditusQuestSubsystem::ReadQuest(FDataTableRowHandle Quest, FReditusQuestS
     const auto* Row = Definition(Quest);
     const auto* Record = Runtime.FindRecord(Narrow(Key(Quest)));
     Snapshot.State = State(Runtime.GetState(Narrow(Key(Quest))));
-    Snapshot.IsMainQuest = Row->IsMainQuest; Snapshot.Goal = Row->Stages.Num();
+    Snapshot.IsMainQuest = Row->IsMainQuest && !IsCampSupplyParent(Quest);
+    Snapshot.Goal = Row->Stages.Num();
     if (Record)
     {
         Snapshot.StageID = FName(*Wide(Record->StageId));
@@ -247,6 +273,39 @@ bool UReditusQuestSubsystem::ReadQuest(FDataTableRowHandle Quest, FReditusQuestS
             Snapshot.Progress = Snapshot.Goal;
     }
     return true;
+}
+
+bool UReditusQuestSubsystem::UsesCampSupplyJournal() const
+{
+    const auto* World = GetTickableGameObjectWorld();
+    return bCampSuppliesGrouped || (World && World->GetMapName().EndsWith(TEXT("RediitCampV2")));
+}
+
+bool UReditusQuestSubsystem::IsCampSupplyParent(const FDataTableRowHandle& Row) const
+{
+    return CampJournal::IsParent(Row) && UsesCampSupplyJournal();
+}
+
+bool UReditusQuestSubsystem::IsCampSupply(const FDataTableRowHandle& Row) const
+{
+    // The nine hand-in Blueprints and Herdsman1 report the same ten-step objective.
+    // Their individual records still protect one-time gifts, event gates and old saves.
+    static const TSet<FName> Gifts = {
+        TEXT("Story_CampSideQuests_BadShotGirlQuest"), TEXT("Story_CampSideQuests_ImTooYoungToDieQuest"),
+        TEXT("Story_CampSideQuests_GoodFatherQuest"), TEXT("Story_CampSideQuests_ChiefHunterQuest"),
+        TEXT("Story_CampSideQuests_TheseShoesWereMadeForWalkingQuest"), TEXT("Story_CampSideQuests_IveBeenSavingQuest"),
+        TEXT("Story_CampSideQuests_ChildlessManQuest"), TEXT("Story_CampSideQuests_SawedOffBoyQuest"),
+        TEXT("Story_CampSideQuests_SweaterQuest"), TEXT("Story_CampSideQuests_HerdsmanWorksAtNightQuest")
+    };
+    if (!Gifts.Contains(Row.RowName) || !UsesCampSupplyJournal()) return false;
+    auto Parent = Row;
+    Parent.RowName = CampJournal::Parent;
+    if (!CampJournal::IsParent(Parent)) return false;
+    // These two hand-ins can start before Mount Up gets its runtime record.
+    // They still count towards the parent and never own a separate notice.
+    return Row.RowName == TEXT("Story_CampSideQuests_BadShotGirlQuest") ||
+        Row.RowName == TEXT("Story_CampSideQuests_ImTooYoungToDieQuest") ||
+        Runtime.FindRecord(Narrow(Key(Parent))) != nullptr;
 }
 
 bool UReditusQuestSubsystem::GetQuestNPCMarkerState(FDataTableRowHandle Quest, FReditusQuestMarkerState& Marker)
@@ -270,6 +329,11 @@ bool UReditusQuestSubsystem::GetQuestNPCMarkerState(FDataTableRowHandle Quest, F
     Marker.OverheadVisible = Marker.Visible && Row->Markers.ShowOverhead;
     Marker.IsMainQuest = Row->IsMainQuest;
     Marker.Title = Row->Title;
+    if (IsCampSupply(Quest) || IsCampSupplyParent(Quest))
+    {
+        Marker.Title = NSLOCTEXT("ReditusQuests", "CampMountTitle", "Mount Up");
+        Marker.IsMainQuest = false;
+    }
     return true;
 }
 
@@ -279,6 +343,16 @@ bool UReditusQuestSubsystem::GetQuestDetails(FDataTableRowHandle Quest, FReditus
     OutDefinition = FReditusQuestDefinition(); Objectives.Reset();
     if (!ReadQuest(Quest, Snapshot)) return false;
     OutDefinition = *Definition(Quest);
+    if (IsCampSupplyParent(Quest))
+    {
+        OutDefinition.IsMainQuest = false;
+        OutDefinition.Description = NSLOCTEXT("ReditusQuests", "MountSupplies",
+            "Ten residents have supplies for your journey. You can leave before collecting them all.");
+        for (auto& Stage : OutDefinition.Stages)
+            for (auto& Task : Stage.Objectives)
+                if (Task.ObjectiveID == TEXT("StoryProgress"))
+                    Task.Description = NSLOCTEXT("ReditusQuests", "MountCollect", "Collect supplies from the camp residents");
+    }
     const auto Relevant = Runtime.RelevantStages(Narrow(Key(Quest)));
     for (const auto& S : OutDefinition.Stages)
         if (Relevant.count(Identifier(S.StageID))) for (const auto& T : S.Objectives)
@@ -463,6 +537,7 @@ void UReditusQuestSubsystem::FlushChanges()
 FReditusQuestSaveData UReditusQuestSubsystem::ExportQuestState() const
 {
     FReditusQuestSaveData Data;
+    Data.bCampSuppliesGrouped = UsesCampSupplyJournal();
     for (const auto& NPC : WorldProgress.GetRemoved())
     {
         FReditusQuestRemovedNPC Saved; Saved.NPCID = FName(*Wide(NPC.first));
@@ -603,7 +678,11 @@ bool UReditusQuestSubsystem::ImportQuestState(const FReditusQuestSaveData& Data,
     { Error = FText::FromString(Wide(WorldError)); return false; }
     auto Candidate = Runtime; std::string Why;
     if (!Candidate.Import(Records, Why)) { Error = FText::FromString(Wide(Why)); return false; }
+    bCampSuppliesGrouped = Data.bCampSuppliesGrouped;
     Runtime = MoveTemp(Candidate); WorldProgress = MoveTemp(WorldCandidate); Deliveries = MoveTemp(Pending);
+    AnnouncedReturns.Reset();
+    for (const auto& Record : Records)
+        if (Record.Status == ReditusQuestRuntime::State::Ready) AnnouncedReturns.Add(Wide(Record.Key));
     AddedNotices.Empty(); CompletedNotices.Empty(); DefeatEventIDs.Empty();
     PendingHUDNotices.Reset();
     if (NotificationView.IsValid()) NotificationView->ClearNotices();
@@ -617,6 +696,8 @@ void UReditusQuestSubsystem::ResetQuestStateForNewGame()
     if (bImporting || bFlushing || bApplyingNPCAction) return;
     TGuardValue<bool> Guard(bImporting, true);
     CancelNPCStoryWork(); SequenceQueue.Empty(); EndSequence(false);
+    bCampSuppliesGrouped = false;
+    AnnouncedReturns.Reset();
     Runtime.Reset(); WorldProgress.Reset(); PendingNPCBattles.Empty(); Deliveries.Empty(); AddedNotices.Empty(); CompletedNotices.Empty(); DefeatEventIDs.Empty();
     PendingHUDNotices.Reset();
     if (NotificationView.IsValid()) NotificationView->ClearNotices();
@@ -675,6 +756,8 @@ void UReditusQuestSubsystem::Tick(float DeltaTime)
     if (!World || World->IsPaused()) return;
     for (auto It = PendingNPCBattles.CreateIterator(); It; ++It)
         if (It.Value().RequestWorld.Get() != World) It.RemoveCurrent();
+    if (!bCampSuppliesGrouped && World->GetMapName().EndsWith(TEXT("RediitCampV2")))
+        bCampSuppliesGrouped = true;
     PumpSequences();
     InventoryRefreshSeconds -= DeltaTime;
     if (InventoryRefreshSeconds <= 0.f)
@@ -703,6 +786,12 @@ void UReditusQuestSubsystem::Tick(float DeltaTime)
         for (const auto& Delivery : Deliveries) PendingDeliveryQuests.insert(Narrow(Delivery.Key));
         if (Runtime.Tick(World->GetDeltaSeconds(), PendingDeliveryQuests)) FlushChanges();
     }
+    const bool ReturnPending = PendingHUDNotices.ContainsByPredicate([](const FReditusQuestNotification& N)
+    { return N.Kind == EReditusQuestNoticeKind::ReadyToTurnIn; });
+    // A final kill can arrive before the victory screen. Keep the banner queued
+    // until the player can see it, including any item pickup after the battle.
+    if (ReturnPending && (!ReditusQuestSequenceGate::IsExploring(UGameplayStatics::GetPlayerController(World, 0))
+        || PickupDialogueOpen(World))) return;
     UpdateQuestHUD(World);
 }
 
@@ -752,18 +841,47 @@ TArray<FReditusQuestTimerStatus> UReditusQuestSubsystem::GetQuestTimers() const
 void UReditusQuestSubsystem::NotifyQuest(FDataTableRowHandle Quest, EReditusQuestNoticeKind Kind)
 {
     const auto* Row = Definition(Quest); if (!Row) return;
+    if (IsCampSupply(Quest)) return;
     FReditusQuestNotification Notice; Notice.Quest = Quest; Notice.Kind = Kind; Notice.Title = Row->Title;
-    const auto* Record = Runtime.FindRecord(Narrow(Key(Quest)));
+    const FString ID = Key(Quest);
+    const auto* Record = Runtime.FindRecord(Narrow(ID));
     if (Record) for (const auto& Stage : Row->Stages)
         if (Identifier(Stage.StageID) == Record->StageId) Notice.Detail = Stage.Description;
     if (Kind == EReditusQuestNoticeKind::Completed && (Row->Rewards.Gold > 0
         || Row->Rewards.Experience > 0 || Row->Rewards.Items.Num() > 0))
         Notice.Detail = GetQuestRewardSummary(Quest);
+    if (IsCampSupplyParent(Quest))
+    {
+        bCampSuppliesGrouped = true;
+        FReditusQuestDefinition Def;
+        FReditusQuestSnapshot StateSnapshot;
+        TArray<FReditusQuestObjectiveStatus> Tasks;
+        if (GetQuestDetails(Quest, Def, StateSnapshot, Tasks) && Tasks.Num())
+            Notice.Detail = FText::Format(NSLOCTEXT("ReditusQuests", "CampSupplyCount", "Camp supplies  {0}/{1}"),
+                FText::AsNumber(Tasks[0].Count), FText::AsNumber(Tasks[0].Objective.RequiredCount));
+    }
+    bool RepeatReturn = false;
+    if (Record && Record->Status == ReditusQuestRuntime::State::Ready
+        && (Kind == EReditusQuestNoticeKind::Updated || Kind == EReditusQuestNoticeKind::Added))
+    {
+        const FText Instructions = Row->GetReturnInstructions(FName(*Wide(Record->StageId)));
+        if (!Instructions.IsEmpty())
+        {
+            RepeatReturn = AnnouncedReturns.Contains(ID);
+            if (!RepeatReturn)
+            {
+                AnnouncedReturns.Add(ID);
+                Notice.Kind = EReditusQuestNoticeKind::ReadyToTurnIn;
+                Notice.Detail = Instructions;
+            }
+        }
+    }
+    else AnnouncedReturns.Remove(ID);
     OnQuestNotification.Broadcast(Notice);
     // A quest can start from a sequence finish delegate. Attach its HUD on the
     // subsystem tick, after that callback has returned.
     const UWorld* World = GetTickableGameObjectWorld();
-    if (ShowQuestNotifications && !bSubsystemStopped && World && World->GetNetMode() != NM_DedicatedServer)
+    if (!RepeatReturn && ShowQuestNotifications && !bSubsystemStopped && World && World->GetNetMode() != NM_DedicatedServer)
         PendingHUDNotices.Add(Notice);
 }
 

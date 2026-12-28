@@ -1,0 +1,15 @@
+// Keep occupants clear against the floor. Exclude sand that overlaps the foundation.
+float3 src=Scene.rgb;
+if(abs(Stencil.r-233.0)<.5 || (abs(Stencil.r-232.0)<.5 && Depth.r+1.5>=RoomDepth.r)) return src;
+float2 uv=GetDefaultSceneTextureUV(Parameters,14);
+float2 rad=View.BufferSizeAndInvSize.zw*clamp(View.ViewSizeAndInvSize.x*.0017,1.35,4.0);
+float3 soft=src*2;
+[unroll] for(int i=0;i<8;i++){
+    float a=0.78539816*i;
+    float2 s=uv+float2(cos(a),sin(a))*rad;
+    soft+=SceneTextureLookup(s,14,true).rgb;
+}
+soft*=.10;
+float y=dot(soft,float3(.28,.59,.13));
+float3 shadow=lerp(soft,y.xxx,.52)*float3(.29,.26,.38)+float3(.012,.014,.044);
+return lerp(src,shadow,saturate(Dusk));

@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cassert>
 #include <vector>
-enum class EReditusQuestNoticeKind{Added,Updated,Completed,Failed};
+enum class EReditusQuestNoticeKind{Added,Updated,Completed,Failed,ReadyToTurnIn};
 struct FReditusQuestNotification{int Quest=0;EReditusQuestNoticeKind Kind=EReditusQuestNoticeKind::Added;int Revision=0;};
 template<class T>struct TArray:std::vector<T>
 {
@@ -26,4 +26,19 @@ int main()
     W.bShowing=false;W.ShowNext();assert(W.CurrentNotice.Quest==2);
     W.Enqueue({2,K::Failed,0});assert(W.CurrentNotice.Kind==K::Failed&&W.Queue[0].Quest==3);
     W.Card=false;W.bShowing=false;W.Enqueue({4,K::Completed,0});assert(!W.bShowing&&W.Queue.back().Quest==4);
+
+    UReditusQuestNotificationsWidget Pickup;
+    Pickup.Enqueue({1,K::Updated,6});
+    Pickup.Enqueue({1,K::ReadyToTurnIn,7});
+    assert(Pickup.CurrentNotice.Kind==K::ReadyToTurnIn && Pickup.Queue.empty());
+    Pickup.Enqueue({1,K::Updated,6}); // Spent one before delivery.
+    assert(Pickup.CurrentNotice.Kind==K::Updated && Pickup.Queue.empty());
+    Pickup.Enqueue({1,K::ReadyToTurnIn,7});
+    Pickup.Enqueue({1,K::Completed,8}); // Auto-delivery in the same tick.
+    assert(Pickup.CurrentNotice.Kind==K::Completed && Pickup.Queue.empty());
+    Pickup.Enqueue({2,K::Updated,1});
+    Pickup.Enqueue({3,K::Added,0});
+    Pickup.Enqueue({2,K::ReadyToTurnIn,2});
+    Pickup.Enqueue({2,K::Failed,3});
+    assert(Pickup.Queue.size()==2 && Pickup.Queue[0].Quest==3 && Pickup.Queue[1].Kind==K::Failed);
 }

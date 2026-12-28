@@ -4,14 +4,7 @@ Open **DeepHeremus** and search the World Outliner for **DH | Rose Viaduct Battl
 
 The stage uses the original **BP_BattleSceneActor**. Its camera, forward points, and four starting positions on each side come from the Blueprint. To use it on another encounter, set that EnemyNPC's **Battle** reference to **DH | Rose Viaduct Battle Scene**. The enemy lineup stays on the NPC.
 
-| Existing encounter | Enemy NPC actor name |
-| --- | --- |
-| Slave Crown group | `EnemyNPC1_2` |
-| Giant Sandworm | `EnemyNPC13`, `EnemyNPC29` |
-| Macy | `EnemyNPC20` |
-| Aranea and Baby Aranea | `EnemyNPC36` |
-
-These five encounters previously used `BP_InteractionBattle2`. The Scrap Crew patrols retain their own battle references.
+Sample Rose Viaduct encounters include `EnemyNPC13`, `EnemyNPC29`, `EnemyNPC20` and `EnemyNPC36`. The yard lookout `EnemyNPC1_2` and the Scrap Crew patrols now use [Last Span](../HighwayStage/README.md), the highway stage at `BP_InteractionBattle2`.
 
 The **Terrace** folder contains the stone compass, tram gates, rose banners and vehicles. **Bridge** and **Skyline** frame the broken span. **Reverse** dresses the other camera angles. **Light** contains the local lights and a bounded post-process volume. The geometry has no gameplay collision.
 

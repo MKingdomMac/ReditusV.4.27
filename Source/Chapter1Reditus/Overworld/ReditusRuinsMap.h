@@ -32,6 +32,8 @@ private:
     TArray<TWeakObjectPtr<APawn>> Guards;
     TArray<TWeakObjectPtr<class UReditusSightLayer>> Layers;
     void AttachLayers(APlayerController* PC);
+    TMap<TWeakObjectPtr<class UMapIconComponent>, TWeakObjectPtr<class UWidgetComponent>> ServiceMarkers;
+    void UpdateServiceMarkers(APlayerController* PC, APawn* Player);
 };
 
 UCLASS()

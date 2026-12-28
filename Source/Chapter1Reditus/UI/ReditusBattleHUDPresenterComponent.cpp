@@ -1,4 +1,5 @@
 #include "ReditusBattleHUDPresenterComponent.h"
+#include "../Overworld/ReditusHouseChallenge.h"
 #include "ReditusElementIcon.h"
 #include "../ReditusSkillRequirements.h"
 #include "ReditusBattleHUDWidget.h"
@@ -15,6 +16,7 @@
 #define REDITUS_HUD_HAS_ATB 0
 #endif
 #include "Animation/WidgetAnimation.h"
+#include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
@@ -154,6 +156,56 @@ namespace
         return Result;
     }
 
+    // Only Caesar's solo training uses the close practice composition. The
+    // Blueprint has already spawned the units when the roster becomes known.
+    TFunction<void()> FramePractice(AActor* Scene,AActor* Hero,AActor* Dummy,bool bOverride=false)
+    {
+        if (!bOverride) return {};
+        const auto Heroes=Actors(Scene,TEXT("playerSpawnLocations"));
+        const auto Enemies=Actors(Scene,TEXT("enemySpawnLocations"));
+        auto* Forward=Cast<AActor>(ObjectValue(Scene,TEXT("PlayerForwardLocation")));
+        auto* Camera=Cast<AActor>(ObjectValue(Scene,TEXT("staticCamera")));
+        auto* Lens=IsValid(Camera) ? Camera->FindComponentByClass<UCameraComponent>() : nullptr;
+        if (!Lens || !IsValid(Forward) || !Heroes.Num() || !Enemies.Num()) return {};
+
+        struct FMark
+        {
+            TWeakObjectPtr<AActor> Actor;
+            FTransform Transform;
+            EComponentMobility::Type Mobility;
+        };
+        TArray<FMark> Saved;
+        auto Place=[&Saved](AActor* Mark,const FVector& Position)
+        {
+            if (auto* Root=Mark->GetRootComponent())
+            {
+                Saved.Add(FMark{Mark,Mark->GetActorTransform(),Root->Mobility});
+                Root->SetMobility(EComponentMobility::Movable);
+                Mark->SetActorLocation(Position,false,nullptr,ETeleportType::TeleportPhysics);
+            }
+        };
+        const FVector Center=Scene->GetActorLocation()+FVector(0,218,-3);
+        Place(Heroes[0],Center+FVector(253,95,0));
+        Place(Enemies[0],Center+FVector(-299,75,0));
+        Place(Forward,Center+FVector(76,38,2));
+        Place(Camera,Center+FVector(0,951,497));
+        Camera->SetActorRotation(FRotator(-22.5f,-90.f,0.f));
+        const float OldFOV=Lens->FieldOfView;
+        Lens->SetFieldOfView(56.f);
+        Hero->SetActorLocation(Heroes[0]->GetActorLocation(),false,nullptr,ETeleportType::TeleportPhysics);
+        Dummy->SetActorLocation(Enemies[0]->GetActorLocation(),false,nullptr,ETeleportType::TeleportPhysics);
+        return [Saved=MoveTemp(Saved),WeakLens=TWeakObjectPtr<UCameraComponent>(Lens),OldFOV]()
+        {
+            for (const auto& Mark:Saved)
+                if (auto* Actor=Mark.Actor.Get())
+                {
+                    Actor->SetActorTransform(Mark.Transform,false,nullptr,ETeleportType::TeleportPhysics);
+                    if (auto* Root=Actor->GetRootComponent()) Root->SetMobility(Mark.Mobility);
+                }
+            if (WeakLens.IsValid()) WeakLens->SetFieldOfView(OldFOV);
+        };
+    }
+
     // BP_UnitBase sets OverdriveEntered in the event that plays the ready burst.
     // A full gauge can precede the enemy's next turn or its first AMP point.
     FText EnemyOverdriveWarning(const TArray<AActor*>& Enemies,const AActor* AnnouncedOverdrive)
@@ -257,6 +309,7 @@ namespace
         if (IsValid(Unit))
         {
             static const FName TableGuardUpTag(TEXT("Reditus.TableBuff.GuardUp"));
+            static const FName TableSlowTag(TEXT("Reditus.TableBuff.Slow"));
             TInlineComponentArray<UActorComponent*> Components;
             Unit->GetComponents(Components);
             for (UActorComponent* Component : Components)
@@ -266,6 +319,11 @@ namespace
                     {
                         const int32 Remaining=static_cast<int32>(Number(Component,TEXT("BuffTurnsRemaining"),INDEX_NONE));
                         if (Remaining!=0) Record(E::GuardUp,Remaining);
+                    }
+                    if (Component->ComponentHasTag(TableSlowTag))
+                    {
+                        const int32 Remaining=static_cast<int32>(Number(Component,TEXT("BuffTurnsRemaining")));
+                        if (Remaining>0) Record(E::Slow,Remaining);
                     }
                     if (Component->ComponentHasTag(TEXT("Reditus.TableBuff.BlockAmpGain")))
                         Record(E::AmpBlock,static_cast<int32>(Number(Component,TEXT("AmpBlockTurnsRemaining"))));
@@ -596,7 +654,7 @@ namespace
 
     // The outpost sends the party back into the field after a wipe. Leaving
     // everyone at zero would start the next fight without a living unit.
-    void RecoverOutpostParty(APlayerController* Player)
+    void RecoverOutpostParty(APlayerController* Player, TMap<FName,int32>* Entry=nullptr, bool Capture=false)
     {
         auto* Roster=CastField<FMapProperty>(Property(Player,TEXT("PlayerUnitDataID")));
         auto* Unit=Roster ? CastField<FStructProperty>(Roster->ValueProp) : nullptr;
@@ -608,8 +666,11 @@ namespace
         {
             if (ID.IsNone()) continue;
             void* Row=Rows.FindValueFromHash(&ID);
-            if (Row && Health->GetPropertyValue_InContainer(Row)<=0)
-                Health->SetPropertyValue_InContainer(Row,1);
+            if (!Row) continue;
+            const int32 HP=Health->GetPropertyValue_InContainer(Row);
+            if (Capture && Entry) Entry->Add(ID,HP);
+            else if (Entry && Entry->Contains(ID)) Health->SetPropertyValue_InContainer(Row,(*Entry)[ID]);
+            else if (HP<=0) Health->SetPropertyValue_InContainer(Row,1);
         }
     }
 
@@ -1240,7 +1301,11 @@ UReditusBattleHUDWidget* UReditusBattleHUDPresenterComponent::CreateBattleHUD(AP
         Owner->RefreshBattleHUD();
     }));
     ApplyCombatInputProfile();
-    RefreshBattleHUD();
+    // The legacy Blueprint finishes resetting its end flag after this call.
+    // Leave the first refresh to the next-tick callback in that case.
+    auto* Opening=Cast<AActor>(ObjectValue(GetOwner(),TEXT("currentBattle")));
+    if (!IsValid(Opening) || !Opening->ActorHasTag(TEXT("RC_HisHissness")) || !Boolean(GetOwner(),TEXT("isBattleOver")))
+        RefreshBattleHUD();
     return HUD;
 }
 
@@ -2180,15 +2245,17 @@ void UReditusBattleHUDPresenterComponent::TickComponent(float DeltaTime,ELevelTi
     }
     bool bRefresh=bReadLegacyBattle;
 #if REDITUS_HUD_HAS_ATB
-    // When launching Silk Hollow directly, unpossessing the explorer can
-    // interrupt the opening blend and leave the controller looking at itself.
-    // Recover only that lost view. Never replace an attack or cinematic camera.
-    if (IsValid(Player) && !Player->GetPawn() && Player->GetViewTarget()==Player &&
-        UGameplayStatics::GetCurrentLevelName(this,true)==TEXT("SilkHollow") && RunningATB(GetOwner()))
+    // Reusing the camp arena after a defeat can also interrupt the opening
+    // blend. Recover only a lost view, preserving cuts to action cameras.
+    if (IsValid(Player) && !Player->GetPawn() && Player->GetViewTarget()==Player)
     {
-        UObject* Scene=ObjectValue(GetOwner(),TEXT("currentBattle"));
-        AActor* Camera=Cast<AActor>(ObjectValue(Scene,TEXT("staticCamera")));
-        if (IsValid(Camera)) Player->SetViewTarget(Camera);
+        AActor* Scene=Cast<AActor>(ObjectValue(GetOwner(),TEXT("currentBattle")));
+        if (IsValid(Scene) && (Scene->ActorHasTag(TEXT("RC_HisHissness")) ||
+            (UGameplayStatics::GetCurrentLevelName(this,true)==TEXT("SilkHollow") && RunningATB(GetOwner()))))
+        {
+            AActor* Camera=Cast<AActor>(ObjectValue(Scene,TEXT("staticCamera")));
+            if (IsValid(Camera)) Player->SetViewTarget(Camera);
+        }
     }
     bRefresh=bRefresh || RunningATB(GetOwner())!=nullptr;
 #endif
@@ -2197,9 +2264,15 @@ void UReditusBattleHUDPresenterComponent::TickComponent(float DeltaTime,ELevelTi
 
 void UReditusBattleHUDPresenterComponent::ResetTrackedEncounter()
 {
+    if (RestorePracticeFrame)
+    {
+        auto Restore=MoveTemp(RestorePracticeFrame);
+        Restore();
+    }
     TrackedEncounter.Reset();
     bTrackedAggroBoar=false;
     TrackedEncounterUnits.Reset();
+    HouseEntryHealth.Reset();
     bTrackingEncounter=false;
     bStoppedClockForExit=false;
     bRetriedOnLevelFleeExit=false;
@@ -2215,6 +2288,16 @@ void UReditusBattleHUDPresenterComponent::TrackLegacyEncounter(AActor* Encounter
         ResetTrackedEncounter();
         TrackedEncounter=Encounter;
         bTrackingEncounter=true;
+        if (IsValid(Player) && AReditusHouseChallenge::FindRunning(Encounter))
+            RecoverOutpostParty(Player,&HouseEntryHealth,true);
+    }
+    if (!RestorePracticeFrame && Encounter->ActorHasTag(TEXT("RC_HisHissness")) &&
+        !AReditusHouseChallenge::FindRunning(Encounter) && IsTrainingBattle())
+    {
+        const auto Heroes=Actors(Encounter,TEXT("playerUnits"));
+        const auto Enemies=Actors(Encounter,TEXT("enemyUnits"));
+        if (Heroes.Num()==1 && Enemies.Num()==1 && NameValue(Heroes[0],TEXT("CharacterID"))==TEXT("Caeser"))
+            RestorePracticeFrame=FramePractice(Encounter,Heroes[0],Enemies[0],true);
     }
     // A native ATB setup can skip the old transition that binds this event.
     // Bind the original handler, rather than rolling Flee again in the HUD.
@@ -2254,6 +2337,12 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedDefeat()
         HostedRootVisibility=ESlateVisibility::Collapsed;
         HostedRootOpacity=0.f;
     }
+    if (auto* House=AReditusHouseChallenge::FindRunning(Encounter))
+    {
+        RecoverOutpostParty(Player,&HouseEntryHealth);
+        House->RecordDefeat();
+        return;
+    }
     if (HasOutpostLossSequence(Encounter))
     {
         RecoverOutpostParty(Player);
@@ -2273,6 +2362,8 @@ bool UReditusBattleHUDPresenterComponent::TryBeginRecordedBattleResult(AActor* B
     // Some controller Blueprints also call OnBattleOver directly. Keep both
     // entry points from replaying EnemyWon(false) over the level's cutscene.
     if (!IsValid(BattleController)) return false;
+    if (Number(BattleController,TEXT("battleResult"),-1.0)==1.0 &&
+        AReditusHouseChallenge::FindRunning(Cast<AActor>(ObjectValue(BattleController,TEXT("currentBattle"))))) return false;
     return Number(BattleController,TEXT("battleResult"),-1.0)!=1.0 ||
         !HasOutpostLossSequence(Cast<AActor>(ObjectValue(BattleController,TEXT("currentBattle"))));
 }
@@ -2282,12 +2373,15 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
     AActor* Controller=GetOwner();
     if (!bTrackingEncounter || !IsValid(Controller) || !Boolean(Controller,TEXT("isBattleOver"))) return;
     // Confirmed E_BattleResult: PlayerWon=0, EnemyWon=1, Fled=2, recruitment=3.
-    // Defeat has its own dialogue/continue flow and never enters this cleanup.
+    // The house challenge resumes exploration on the same map. Reclaim its
+    // old units before this very same arena is reused for training.
     const int32 Result=static_cast<int32>(Number(Controller,TEXT("battleResult"),-1.0));
-    if (Result==1) return;
     AActor* Encounter=TrackedEncounter.Get();
+    auto* House=Result==1 ? AReditusHouseChallenge::FindRunning(Encounter) : nullptr;
+    const bool Returning=House && House->IsReturningFromDefeat() && IsValid(Player) && Player->GetPawn();
+    if (Result==1 && !Returning) return;
     auto* CurrentEncounter=Cast<AActor>(ObjectValue(Controller,TEXT("currentBattle")));
-    if ((Result!=0 && Result!=2 && Result!=3) || (IsValid(CurrentEncounter) && CurrentEncounter!=Encounter))
+    if ((!Returning && Result!=0 && Result!=2 && Result!=3) || (IsValid(CurrentEncounter) && CurrentEncounter!=Encounter))
     {
         ResetTrackedEncounter();
         return;
@@ -2327,12 +2421,13 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
             }
     // Explore mode is reached after the original reward/save/remove/possess
     // flow. Until then, retain the cache even if the native HUD was removed.
-    if (!IsValid(Controller) || !IsValid(Player) || Number(Player,TEXT("gameState"),-1.0)!=0.0 ||
+    if (!IsValid(Controller) || !IsValid(Player) || (!Returning && Number(Player,TEXT("gameState"),-1.0)!=0.0) ||
         !Boolean(Controller,TEXT("isBattleOver")) || Number(Controller,TEXT("battleResult"),-1.0)!=Result ||
         !bTrackingEncounter || (TrackedEncounter.IsValid() && TrackedEncounter.Get()!=Encounter)) return;
 
     AActor* ExplorePawn=Cast<AActor>(ObjectValue(Controller,TEXT("exploreCharacter")));
     AActor* ControlledPawn=Player->GetPawn();
+    if (Returning) RecoverOutpostParty(Player,&HouseEntryHealth);
     const auto Units=MoveTemp(TrackedEncounterUnits);
     const bool bTeachCloak=Result==0 && bTrackedAggroBoar;
     ResetTrackedEncounter(); // Consume before callbacks; cleanup is idempotent.
@@ -2342,7 +2437,7 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
 #endif
     if (!IsValid(Controller) || !IsValid(Player) || bTrackingEncounter ||
         !Boolean(Controller,TEXT("isBattleOver")) || Number(Controller,TEXT("battleResult"),-1.0)!=Result ||
-        Number(Player,TEXT("gameState"),-1.0)!=0.0) return;
+        (!Returning && Number(Player,TEXT("gameState"),-1.0)!=0.0)) return;
     auto* AfterStopEncounter=Cast<AActor>(ObjectValue(Controller,TEXT("currentBattle")));
     if (IsValid(AfterStopEncounter) && AfterStopEncounter!=Encounter) return;
     if (Result==3)
@@ -2377,6 +2472,9 @@ void UReditusBattleHUDPresenterComponent::FinishConfirmedBattleExit()
     }
     if (FinalEncounter==Encounter || !IsValid(FinalEncounter))
         SetObjectValue(Controller,TEXT("currentBattle"),nullptr);
+    if (Returning && !IsValid(ObjectValue(Controller,TEXT("currentBattle"))))
+        SetBoolValue(Controller,TEXT("isBattleOver"),false);
+    if (Returning) UE_LOG(LogReditusBattleHUD,Display,TEXT("House challenge returned to camp. Cleared %d battle units."),Units.Num());
     if (bTeachCloak)
     {
         APlayerController* LocalController=nullptr;
@@ -2837,7 +2935,7 @@ void UReditusBattleHUDPresenterComponent::RefreshBattleHUD()
     bool bGuideCampHack = false;
 #if REDITUS_HUD_HAS_ATB
     UWorld* World = Controller->GetWorld();
-    if (World && World->GetMapName().EndsWith(TEXT("RediitCamp")) && RunningATB(Controller)
+    if (World && (World->GetMapName().EndsWith(TEXT("RediitCamp")) || World->GetMapName().EndsWith(TEXT("RediitCampV2"))) && RunningATB(Controller)
         && ReditusHackTargeting::HasFlag(Player, TEXT("AirloftHackTutorial"))
         && UReditusPartyRosterView::CanRecruitRobot(Player))
     {

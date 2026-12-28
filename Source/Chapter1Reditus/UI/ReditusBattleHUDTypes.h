@@ -12,7 +12,7 @@ class USceneComponent;
 enum class EReditusEnemyEffect : uint8
 {
     Staggered, Poison, Stun, Blind, Sleep, Confusion, Charm, Berserk, Taunt, Exhausted, Swallowed,
-    Regen, GuardUp, Protected, AccuracyUp, CriticalUp, Counter, AmpBlock, Count
+    Regen, GuardUp, Protected, AccuracyUp, CriticalUp, Counter, AmpBlock, Slow, Count
 };
 
 USTRUCT()

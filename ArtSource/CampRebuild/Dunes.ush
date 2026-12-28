@@ -1,0 +1,72 @@
+// Flat swatches live in UV1/2. Quantise the light and the two scales of pigment to a world pixel grid.
+float3 base=pow(saturate(float3(RG.xy,BlueGlow.x)),2.2);
+float glow=.011;
+float3 p=floor(Location.xyz*.54);
+float3 n=Normal.xyz;
+float3 seed=frac(p.xyz*float3(.1031,.11369,.13787));
+seed+=dot(seed,seed.yzx+19.19);
+float grain=frac((seed.x+seed.y)*seed.z);
+float3 block=frac(floor(p*.24)*float3(.1831,.1569,.19587));
+block+=dot(block,block.yzx+13.19);
+float wear=frac((block.x+block.y)*block.z);
+float variation=(floor(grain*5)-2)*.053+(floor(wear*4)-1.5)*.094;
+// Landscape tiles share a continuous painted surface. World-space pigment prevents visible cell seams.
+if(glow>.005 && glow<.039) {
+ float2 xy=floor(Location.xy/4.)*4.;
+ float2 wav=xy*.013;
+ float4 hash=frac(float4(floor(xy.xy*.037),floor(xy.yx*.014))*float4(.1031,.1369,.13787,.1153));
+ hash+=dot(hash,hash.wzxy+13.73);
+ float2 chips=frac((hash.xy+hash.zw)*hash.yz);
+ float noise=(grain-.5)*.1+(wear-.5)*.14+(chips.x-.5)*.18+(chips.y-.5)*.19;
+ float dunes=.5+.23*cos(wav.x*.8+sin(wav.y))+.27*sin(wav.y*.85+wav.x*.3);
+ float3 shade=float3(.39,.148,.085);
+ if(glow>.016 && glow<.026) shade=lerp(float3(.124,.151,.038),float3(.31,.29,.073),dunes);
+ else {
+  float footpath=glow>.027 ? 1 : 0;
+  float2 delta=xy-float2(18950,-6620);
+  float plaza=1-smoothstep(750.,1280.,length(delta*float2(.80,1.))+noise*260);
+  float val=saturate(.19*footpath+.46*plaza+.52*dunes+.09*cos(.25*wav.x+sin(wav.y))+noise);
+  shade=lerp(float3(.335,.119,.078),float3(.73,.374,.189),val);
+  if(chips.x>.93 && wear>.71)shade*=.64;
+  if(chips.y>.947 && wear>.8)shade*=1.38;
+ }
+ float contact=0.;
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(15000,-6382))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(17180,-7722))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(16450,-5292))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(16150,-7382))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(18100,-8582))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(22890,-7642))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(21740,-8132))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(17560,-5182))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(18670,-5202))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(22340,-9032))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(15350,-7402))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(16540,-8212))/float2(485,402))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(18950,-6620))/float2(190,147))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(20654,-6610))/float2(170,145))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(20065,-9360))/float2(689,438))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(14695,-8510))/float2(384,312))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(25160,-7990))/float2(582,339))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(19840,-4010))/float2(439,370))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(21905,-3930))/float2(635,479))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(23871,-4010))/float2(470,382))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(17850,-3950))/float2(485,372))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(16580,-9680))/float2(1422,300))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(19378,-8615))/float2(208,151))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(20730,-8740))/float2(208,156))+.16*noise));
+ contact=max(contact,1.-smoothstep(.64,1.10,length((xy-float2(24170,-6265))/float2(722,383))+.16*noise));
+ float fire=1.-smoothstep(85.,502.,length(xy-float2(18950,-6620)));
+ float k = saturate((-Location.y-10680.)*.00072);
+ float3 pale=lerp(shade,float3(.512,.184,.139)*(.64+.55*dunes),k);
+ float rock=.54+.46*saturate(dot(normalize(float3(-.44,.33,.77)),n));
+ return pale*(.8+noise+.22*dunes)*rock;
+}
+float3 pigment=base*(1+variation);
+float3 key=float3(1.23,.96,.82)*floor(5*saturate(dot(n,normalize(float3(-.51,.45,.74)))))*.20;
+float3 light=float3(.51,.44,.51)+key;
+float z=Location.z+343;
+float foot=1-.34*exp(-max(z,0)*.043);
+float flicker=.94+.06*sin(Clock*5.+p.x*.13+p.z*.1);
+return pigment*(light*foot+glow*3.4*flicker)+float3(.006,.003,.008);
+

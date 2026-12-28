@@ -1,0 +1,305 @@
+// Baked pixel tiles in world centimetres. The road follows the same authored junctions
+// as the Tile Map. Smooth UV gradients keep the packed sheet stable in the distance.
+float2 xy=floor(Location.xy*.5)*2.;
+float x=xy.x, y=xy.y;
+// The material writes world normals. Keep the original geometry normal for the masks.
+float3 n=normalize(Parameters.TangentToWorld[2]*Parameters.TwoSidedSign);
+float2 st=Location.xy;
+float2 turns=float2(.92978*st.x+.36812*st.y,-.36812*st.x+.92978*st.y);
+float2 uv=turns/821.;
+float2 duv=.67*ddx(uv),dvv=.67*ddy(uv);
+float3 a=Texture2DSampleGrad(Paving,PavingSampler,uv,duv,dvv).rgb;
+float2 offset=float2(st.y,-st.x)/968.;
+float2 sandUV=(floor(offset*512.)+.5)/512.+float2(.1875,.375);
+float3 t=Texture2DSampleGrad(Paving,PavingSampler,sandUV,ddx(offset)*.69,ddy(offset)*.69).rgb;
+float3 f=Texture2DSample(Paving,PavingSampler,st/2960.+float2(.481,.123)).rgb;
+float3 small=Texture2DSample(Paving,PavingSampler,float2(-turns.y,turns.x)/308.+.26).rgb;
+float d=a.b-.49;
+float m=small.b-.49;
+float noise=t.g-.52;
+float grain=.35*noise+.42*m+.31*(small.g-.52);
+float wind=saturate(.47+.82*d+.52*(f.b-.45));
+
+float drift=(f.b-.47)*.83+d*.67+m*.19;
+float2 laid=turns/821.+float2(f.b-.5,t.b-.5)*.015;
+float2 buckled=lerp(laid,(floor(laid*512.)+.5)/512.,.50);
+float roll=Texture2DSampleGrad(Paving,PavingSampler,buckled,duv,dvv).r;
+// Large drifts reach across the path. Uneven boundaries still leave a clear line of travel.
+float mid=24.+51.*sin(.0064*y);
+float lane=abs(x-mid);
+float forkDist=abs(y-1110.-.95*abs(x)+28.*sin(x*.011))*.74;
+float forkBand=lerp(300.,forkDist,1.-smoothstep(850.,1180.,abs(x)));
+float shopRoad=abs(y-2040.-45.*sin(x*.006));
+float deepRoad=abs(y-3240.-39.*cos(x*.0065));
+float loop=abs(abs(x)-(700.+.41*(3240.-y)));
+float route=min(lane,min(forkBand,min(shopRoad,deepRoad)));
+route=min(route,lerp(380.,loop,smoothstep(2050.,2270.,y)*(1.-smoothstep(3010.,3290.,y))));
+float flank=smoothstep(1420.,1980.,abs(x));
+float outer=abs(abs(x)-(2910.+196.*sin(y*.0025)+104.*cos(y*.0053)));
+float crossRoad=min(abs(y-4320.-101.*sin(x*.0034)),abs(y-895.-69.*sin(x*.0039)));
+float join=min(outer,lerp(680.,crossRoad,flank));
+route=lerp(route,406.,smoothstep(1600.,2780.,abs(x)));
+route=lerp(route,420.,smoothstep(3480.,4180.,y));
+route=min(route,lerp(450.,join,smoothstep(275.,810.,y)*(1.-smoothstep(4040.,4570.,y))));
+float spur=abs(y-4330.-101.*sin(x*.0034));
+route=min(route,lerp(450.,spur,1.-smoothstep(2800.,3240.,abs(x))));
+route=min(route,lerp(450.,lane,1.-smoothstep(4300.,4660.,y)));
+route=min(route,abs(y-2040.-53.*sin(.005*x))+smoothstep(2870.,3410.,abs(x))*350.);
+
+// The townCourt, water court, lanes to homes and the front of the market.
+float2 frontCorner=float2(max(0.,abs(x+115.)-432.),y+5.+.14*x);
+float townCourt=length(frontCorner);
+float val=lerp(270.,route,smoothstep(-124.,291.,y));
+val=min(val,townCourt+.094*abs(x));
+float2 sideWay=float2(max(0.,abs(x-841.)-810.),y+555.+12.*sin(x*.007));
+float southWay=min(abs(x),length(sideWay));
+southWay=min(southWay,abs(x-1650.)+.92*max(0.,y+325.));
+val=min(val,lerp(425.,southWay,smoothstep(100.,300.,-y)));
+val=min(val,abs(y-1690.)*.81+max(abs(x+1075.)-400.,0.));
+val=min(val,length(float2((x-1320.)*.52,y-1760.)*.8));
+// Packed earth around the draw point and a worn approach between the well and storage.
+val=min(val,length(float2((x-1494.)*.67,y-1394.))*.72);
+val=min(val,length(float2(x-1475.-.16*(y-1450.),max(abs(y-1500.)-229.,0.)))+39.);
+float2 approach=float2(abs(x)-636.,y-1210.);
+val=min(val,length(approach*float2(.69,.86)));
+float2 approach2=float2(abs(x-105.)-674.,y-3062.);
+val=min(val,length(approach2*float2(.7,.92)));
+// Western lane through the two surviving masonry houses. The right spur
+// at the upper landing leads around the stone keep to the wooden stair.
+float westS=saturate((-x-550.)/2010.);
+float westLine=-552.-612.*westS-41.*sin(westS*6.283);
+float westRoad=length(float2(max(0.,abs(x+1555.)-1005.),y-westLine));
+val=min(val,westRoad+.24*abs(42.*cos(.013*x)));
+val=min(val,length(float2((x+1440.)*.59,y+1013.)));
+val=min(val,length(float2((x+2540.)*.55,y+1257.)));
+float ascentPath=length(float2(max(abs(x-1920.)-243.,0.),y+1364.+.08*(x-1640.)));
+val=min(val,ascentPath+31.);
+val=min(val,abs(x-2198.)+max(0.,abs(y+1507.)-111.)+37.);
+float road=val+d*102.+grain*81.+(t.b-.51)*63.;
+float wornLane=1.-smoothstep(24.,256.,road);
+float shoulder=1.-smoothstep(45.,240.,abs(road-170.));
+float rutted=smoothstep(.43,.73,small.b*.45+t.b*.25+f.b*.3);
+float silt=clamp(.38+drift*.62+(t.b-.47)*.26+.06*m,0.,1.);
+float3 earth=lerp(float3(.196,.129,.051),float3(.476,.337,.152),silt);
+float3 dust=lerp(float3(.366,.248,.103),float3(.636,.475,.217),saturate(.54+.72*drift+grain*.41));
+float softness=saturate(.035+wornLane*.90+.52*drift+.04*m);
+// Worn yellow limestone is exposed in broken islands under the thinner sand.
+float bedding=.43*(f.b-.47)+.77*(t.b-.5)+.46*d+.16*m+.08*(t.r-.48);
+float sandCap=.40*(small.b-.5)+.38*(small.r-.54);
+float inlay=smoothstep(.29,.55,.45*wornLane+.15*shoulder+bedding+sandCap);
+inlay*=1.-.40*smoothstep(.62,.78,small.b+.26*(a.b-.5));
+float ledges=smoothstep(.54,.71,t.b*.43+a.b*.23+small.b*.34);
+float gravel=1.+(t.g-.52)*1.13+(a.g-.51)*.69;
+float3 dirt=lerp(earth,dust,softness);
+float3 slabTone=lerp(float3(.404,.279,.122),float3(.652,.477,.219),saturate(.16+.64*wornLane+.40*drift));
+float cut=roll-.556;
+float3 chips=slabTone*(1.+1.07*cut+.24*grain+.57*noise);
+float3 sandLayer=dirt*(.963+.14*m+.10*d)*gravel;
+float cracks=(1.-wornLane)*smoothstep(.43,.75,f.b-.26*d+.15*m);
+sandLayer*=1.-.24*cracks*(1.-smoothstep(.264,.382,t.r));
+sandLayer+=float3(.06,.046,.024)*rutted*shoulder;
+// Thin shelves of red clay, chipped edges and stone fragments around the windward rims.
+float fractured=smoothstep(.46,.61,.39*t.b+.61*f.b+.37*m+.13*noise)*(1.-.67*wornLane);
+float shardTint=saturate((a.g-.55)*4.);
+float shell=smoothstep(.561,.682,small.r-.11*m);
+float strataMark=step(.538,small.b+.073*noise)*step(small.b+.073*noise,.565);
+sandLayer*=1.+fractured*((t.r-.54)*.53+(small.g-.51)*.42-.112*strataMark);
+sandLayer+=float3(.057,.032,.008)*shell*fractured;
+float fractureEdge=smoothstep(.56,.73,t.b+.15*grain)*smoothstep(.46,.55,-d+.48);
+float flake=smoothstep(.56,.69,small.g+.44*noise+.17*m);
+sandLayer*=1.+fractureEdge*.19*flake-.08*fractureEdge;
+dirt=lerp(sandLayer,chips,inlay*.94);
+dirt*=1.+(.034+.08*fractured)*(2.*shardTint-1.)+.72*noise*(1.-.33*inlay)+.28*(a.g-.51);
+dirt+=float3(.068,.048,.014)*smoothstep(.62,.77,t.g)*(.27+.73*shoulder);
+dirt*=1.+ledges*(small.g-.52)*.51;
+// Paint only small contact occlusion and ambient accents.
+float shade=0.;
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-74,-110))/float2(65,51))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-120,-71))/float2(58,32))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-682,41))/float2(99,52))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-322,1))/float2(104,48))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(407,-142))/float2(84,50))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-155,-189))/float2(29,14))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(15,-166))/float2(33,14))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(88,-210))/float2(31,13))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-182,-61))/float2(39,21))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(-88,-214))/float2(38,23))+grain*.09));
+shade=max(shade,1.-smoothstep(.69,1.06,length((xy-float2(28,-34))/float2(35,19))+grain*.09));
+float2 pumpWall=xy-float2(1465.,1113.);
+float apron=length(max(abs(pumpWall)-float2(245.,141.),0.));
+shade=max(shade,.93*(1.-smoothstep(7.,65.,apron+grain*11.)));
+float2 fillPoint=xy-float2(1580.,1297.);
+fillPoint.x-=fillPoint.y*.66;
+shade=max(shade,.72*(1.-smoothstep(.72,1.2,length(fillPoint/float2(139.,84.))+grain*.07)));
+float2 mainReturn=xy-float2(1840.,1600.);
+float supply=min(length(mainReturn-float2(clamp(mainReturn.x,-639.,0.),0.)),length(mainReturn-float2(0.,clamp(mainReturn.y,-345.,0.))));
+shade=max(shade,.68*(1.-smoothstep(6.,23.,supply+m*4.)));
+float2 landing=abs(xy-float2(1520.,1600.))-float2(65.,103.);
+shade=max(shade,.82*(1.-smoothstep(3.,19.,length(max(landing,0.))+grain*5.)));
+float rim=abs(x);
+shade=max(shade,.16*smoothstep(1810.,3050.,rim)*smoothstep(.18,.68,f.b));
+shade=max(shade,.81*smoothstep(3440.,4460.,rim+wind*174.+45.*grain));
+// The irrigated courtyard interrupts the dry loess only inside the low perimeter wall.
+float2 garden=st+float2(0.,1025.);
+float2 courtyard=abs(st+float2(0.,1127.))-float2(548.,408.);
+float borderDistance=length(max(courtyard,0.))+min(max(courtyard.x,courtyard.y),0.)-52.;
+float grove=1.-smoothstep(-12.,15.,borderDistance+grain*21.);
+// The south gate has a painted cutout. Keep it opaque up to the edge of
+// each stone. Only feather the outer grass, beneath the two gateposts.
+float gate=(1.-smoothstep(144.,167.,abs(st.x)))*smoothstep(515.,532.,-st.y)*(1.-smoothstep(687.,704.,-st.y));
+float porch=(1.-smoothstep(105.,114.,abs(st.x)))*smoothstep(710.,750.,-st.y)*(1.-smoothstep(1585.,1612.,-st.y));
+grove=max(grove,max(gate,porch));
+float2 CourtXY=float2(0.,0.);
+[branch] if(grove>0.){
+    // The bottom of the well is the centre of the painted circle. One texel spans 2.5 cm.
+    float2 tileUV=clamp((floor(garden*.4)+256.5)/1024.,.0005,.4995);
+    float4 flagstone=Texture2DSampleLevel(Court,CourtSampler,tileUV,0.);
+    // Paint, baked light and normals use exactly the same coverage at the join.
+    grove*=flagstone.a;
+    float3 scheme=flagstone.rgb;
+    CourtXY=UnpackNormalMap(Texture2DSampleLevel(CourtN,CourtNSampler,tileUV,0.)).xy;
+    // Ground contact beneath the two angled benches. Mirror into bench space.
+    float2 qSeat=float2(abs(x)-341.,y+1092.);
+    float2 localSeat=float2(.848*qSeat.x+.530*qSeat.y,-.530*qSeat.x+.848*qSeat.y);
+    float2 legDist=abs(abs(localSeat)-float2(45.,15.));
+    float legs=1.-smoothstep(1.,10.,length(legDist)+grain*3.);
+    float seat=1.-smoothstep(0.,24.,length(max(abs(localSeat)-float2(41.,9.),0.))+grain*8.);
+    shade=max(shade,grove*max(.93*legs,.44*seat));
+    dirt=lerp(dirt,scheme*float3(.94,.97,1.04),grove);
+}
+float stepsHere=smoothstep(599.,606.,-y)*(1.-smoothstep(1360.,1500.,-y))*(1.-smoothstep(135.,154.,abs(x-1650.)));
+// Worn limestone continues up the stair treads and fades into the top landing.
+float tread=1.-smoothstep(.06,.13,frac((-Location.y+.18)*.06));
+float3 treadStone=lerp(chips,float3(.62,.454,.246)*(1.+.63*cut+.051*sin(floor(-y*.06)*4.)),.66);
+dirt=lerp(dirt,treadStone*(.98+.10*tread)*(.57+.43*saturate(n.z)),stepsHere);
+float foot=1.-smoothstep(.52,1.04,length(float2(x+16.,y+1760.)/float2(650.,432.))+grain*.09);
+float2 towerBase=max(abs(xy-float2(1610.,-1860.))-float2(335.,290.),0.);
+float2 timberBase=max(abs(xy-float2(2104.,-1818.))-float2(105.,206.),0.);
+float towert=1.-smoothstep(12.,173.,min(length(towerBase),length(timberBase))+grain*41.);
+shade=max(shade,max(.83*foot,.97*towert));
+shade=max(shade,.93*(1.-smoothstep(51.,107.,length(garden+float2(17.,-9.))+grain*11.)));
+// The two Paper2D trees share the garden's painted ground lighting.
+float2 treeBase=xy-(x<0.?float2(-485.,-1034.):float2(488.,-1041.));
+float foliageShade=length((treeBase+float2(19.,-6.))/float2(92.,53.));
+shade=max(shade,.49*(1.-smoothstep(.22,1.05,foliageShade+.19*grain)));
+shade=max(shade,.91*(1.-smoothstep(.32,1.,length(treeBase/float2(31.,18.))+.11*grain)));
+float beds=length(float2(max(abs(abs(x)-394.)-106.,0.),min(abs(y+806.),abs(y+1270.)))/float2(69.,95.));
+shade=max(shade,.91*(1.-smoothstep(.3,1.2,beds+grain*.14)));
+shade=max(shade,.52*(1.-smoothstep(4.,53.,abs(borderDistance+10.)+grain*7.))*smoothstep(125.,174.,abs(x)));
+shade=max(shade,.75*smoothstep(1990.,2500.,-y+24.*grain));
+shade=max(shade,.64*smoothstep(28.,152.,Location.z)*(1.-abs(n.z)));
+
+
+// Contact under the canvas, behind the spools, and around the hand winch.
+float2 wHouse=xy-float2(-1440.,-1160.);
+float2 dHouse=xy-float2(-2540.,-1410.);
+float homeContact=length(max(abs(wHouse+float2(6.,153.))-float2(284.,187.),0.));
+float shopContact=length(max(abs(dHouse+float2(6.,139.))-float2(289.,186.),0.));
+shade=max(shade,.91*(1.-smoothstep(8.,68.,min(homeContact,shopContact)+grain*15.)));
+shade=max(shade,.79*(1.-smoothstep(.43,1.,length((dHouse-float2(154.,91.))/float2(107.,49.)))));
+shade=max(shade,.86*(1.-smoothstep(.35,1.,length((dHouse-float2(-171.,86.))/float2(92.,61.)))));
+shade=max(shade,.79*(1.-smoothstep(.39,1.,length((wHouse-float2(-364.,18.))/float2(52.,45.)))));
+float z=Location.z;
+// UV0 is a continuous strip on the physical chamfer. The tile editor authors
+// R = inverse foot blend, B = flat ground, A = 0.5 on the rim and 1 on modular meshes.
+float modular=step(.75,EdgeAlpha);
+float cap=saturate(EdgeAlpha*(255./128.))*(1.-modular);
+float bed=lerp(saturate(Layers.b),smoothstep(.47,.82,n.z),modular);
+float rock=saturate(1.-bed-cap);
+float footMix=saturate(1.-Layers.r);
+float onStairs=step(abs(st.x-1650.),150.1)*max(step(abs(st.y+700.),100.1),step(abs(st.y+1000.),100.1));
+float skirt=onStairs*step(.66,abs(n.x));
+float flight=onStairs-skirt;
+rock=max(rock,skirt);
+float rockAmount=saturate(rock+cap+footMix)*(1.-flight);
+float3 ground=dirt;
+float2 pNormal=UnpackNormalMap(Texture2DSampleGrad(StoneN,StoneNSampler,buckled,duv,dvv)).xy;
+float2 sNormal=UnpackNormalMap(Texture2DSampleGrad(SandN,SandNSampler,sandUV,ddx(offset)*.69,ddy(offset)*.69)).xy;
+// Inverse rotations of the two planar UVs. The stone relief dies out under drifts.
+float2 stoneXY=float2(.92978*pNormal.x-.36812*pNormal.y,.36812*pNormal.x+.92978*pNormal.y);
+float2 tilt=lerp(float2(-sNormal.y,sNormal.x)*.62,stoneXY*.80,lerp(inlay*.94,.70,stepsHere));
+float3 fine=float3(lerp(tilt,.91*CourtXY,grove),0.)*smoothstep(.58,.93,n.z);
+// Cross each fillet between its two neighbouring projections. A single
+// projection that flips at 22.5 degrees splits rocks at every rounded edge.
+// Face, rim and their normal maps share the same world-space coordinates.
+float2 run=float2(n.y,-n.x);
+float2 span=abs(run);
+float2 cardinal=span.x>=span.y ? float2(1.,0.) : float2(0.,1.);
+float2 diagonal=float2(.70710678,run.x*run.y<0.?-.70710678:.70710678);
+float ratio=min(span.x,span.y)/max(.0001,max(span.x,span.y));
+float turn=smoothstep(.025,.95,ratio);
+float2 tangent=normalize(run+float2(.0001,0.));
+float3 down=float3(n.xy*n.z,-dot(n.xy,n.xy));
+float2 gritUV=float2(st.x+.37*st.y,st.y-z)/259.;
+float2 gu=ddx(gritUV),gv=ddy(gritUV);
+float lipV=clamp(StripUV.y,.013,.987);
+float3 px=ddx(Location),py=ddy(Location);
+float2 dv=float2(ddx(lipV),ddy(lipV));
+[branch] if(rockAmount>.0001)
+{
+    float3 wall=0.,faceRelief=0.,lipRelief=0.;
+    float4 lip=0.;
+    // Straight walls and 45 degree walls pay for just one sample set.
+    [unroll] for(int plane=0;plane<2;++plane)
+    {
+        float weight=plane==0?1.-turn:turn;
+        [branch] if(weight>0.)
+        {
+            float2 axis=plane==0?cardinal:diagonal;
+            float runU=dot(st,axis);
+            float du=dot(px.xy,axis),ev=dot(py.xy,axis);
+            float2 rockUV=float2(runU,-z)/317.;
+            float2 ru=float2(du,-px.z)*(.75/317.),rv=float2(ev,-py.z)*(.75/317.);
+            float3 side=float3(tangent*dot(tangent,axis),0.);
+            wall+=weight*Texture2DSampleGrad(RockFace,RockFaceSampler,rockUV,ru,rv).rgb;
+            float2 wallN=UnpackNormalMap(Texture2DSampleGrad(RockFaceN,RockFaceNSampler,rockUV,ru,rv)).xy;
+            faceRelief+=weight*(side*wallN.x-float3(0.,0.,wallN.y));
+            [branch] if(cap>0.)
+            {
+                float2 lipUV=float2(runU/232.,lipV);
+                float2 lu=float2(du/232.,dv.x)*.78,lv=float2(ev/232.,dv.y)*.78;
+                lip+=weight*Texture2DSampleGrad(Lip,LipSampler,lipUV,lu,lv);
+                float2 lipNormal=UnpackNormalMap(Texture2DSampleGrad(LipN,LipNSampler,lipUV,lu,lv)).xy;
+                lipRelief+=weight*(side*lipNormal.x+down*lipNormal.y);
+            }
+        }
+    }
+    float3 grit=Texture2DSampleGrad(Scree,ScreeSampler,gritUV,gu,gv).rgb;
+    float2 gritN=UnpackNormalMap(Texture2DSampleGrad(ScreeN,ScreeNSampler,gritUV,gu,gv)).xy;
+    float3 toeRelief=float3(gritN.x,gritN.y*n.z,-gritN.y*(1.-n.z));
+    float3 faceColor=wall*float3(1.17,1.06,.92)*(.84+.16*n.x+.15*n.z);
+    float3 edgeColor=lip.rgb*float3(1.24,1.14,1.01)*(.9+.20*n.z+.12*n.x);
+    float3 toeColor=lerp(grit*float3(.94,1.50,1.66),dirt,.32)*.72;
+    float edgeWeight=cap*lip.a*smoothstep(.01,.115,lipV);
+    float rimEnd=cap*smoothstep(.85,.987,lipV);
+    edgeColor=lerp(edgeColor,faceColor,rimEnd);
+    lipRelief=lerp(lipRelief,faceRelief,rimEnd);
+    // Transparent pixels on the vertical part of a lip reveal the wall.
+    rock=saturate(rock+cap*smoothstep(.27,.55,lipV));
+    ground=lerp(dirt,faceColor,rock);
+    ground=lerp(ground,edgeColor,edgeWeight);
+    ground=lerp(ground,toeColor,footMix)* (1.-.36*footMix);
+    fine=lerp(fine,.58*faceRelief,rock);
+    fine=lerp(fine,.62*lipRelief,edgeWeight);
+    fine=lerp(fine,.33*toeRelief,footMix);
+}
+// On vertical risers sample stone in XZ so flat stair UVs cannot streak down the face.
+float2 riserUV=float2(st.x*.57-st.y*.19,-z)/813.;
+float2 sx=ddx(riserUV)*.71,sy=ddy(riserUV)*.71;
+[branch] if(flight>.5 && n.z<.5)
+{
+    float relief=Texture2DSampleGrad(Paving,PavingSampler,riserUV,sx,sy).r;
+    float2 riserNormal=UnpackNormalMap(Texture2DSampleGrad(StoneN,StoneNSampler,riserUV,sx,sy)).xy;
+    ground=float3(.356,.239,.119)*(.95+.83*(relief-.52)+.16*drift);
+    fine=float3(riserNormal.x,0.,-riserNormal.y)*.53;
+}
+float dim=(1.-.52*smoothstep(4240.,4910.,y))*(1.-.53*smoothstep(4490.,5920.,rim));
+float3 light=lerp(float3(1.20,1.092,.99),float3(.262,.279,.357),shade);
+float fire=1.-smoothstep(37.,153.,min(distance(xy,float2(-74.,-110.)),min(distance(xy,float2(-810.,3140.)),distance(xy,float2(2288.,3035.)))));
+float glint=step(.43,noise)*step(.25,m);
+float spill=(1.-smoothstep(35.,159.,length(float2(x-1650.,(y+1537.)*.76))))*step(195.,z);
+// The movable key casts silhouettes. Leave a cool ambient floor in shade.
+float3 paint=ground*dim*(1.+.33*grain+.035*glint)*light;
+CampAlbedo=paint*.75;
+PaintedLight=paint*float3(.385,.395,.435)+float3(.51,.19,.023)*fire*(.92+.08*sin(Clock*5.))+float3(.88,.304,.038)*spill*(.63+grain);
+return normalize(n+fine-n*dot(fine,n));

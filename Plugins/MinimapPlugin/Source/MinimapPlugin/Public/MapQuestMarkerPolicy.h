@@ -16,16 +16,51 @@ namespace MapQuestMarkerPolicy
         return Row[X / 4] == '1';
     }
     // 0 = transparent, 1 = dark outline, 2 = white body, tinted centrally.
-    inline std::array<unsigned char, Width * Height> Raster(bool MainQuest)
+    template<class Predicate>
+    inline std::array<unsigned char, Width * Height> Outline(Predicate IsFilled)
     {
         std::array<unsigned char, Width * Height> Pixels{};
         for (int Y = 0; Y < Height; ++Y) for (int X = 0; X < Width; ++X)
         {
-            if (GlyphPixel(MainQuest, X, Y)) Pixels[unsigned(Y * Width + X)] = 2;
+            if (IsFilled(X, Y)) Pixels[unsigned(Y * Width + X)] = 2;
             else
                 for (int DY = -2; DY <= 2; ++DY) for (int DX = -2; DX <= 2; ++DX)
-                    if (GlyphPixel(MainQuest, X + DX, Y + DY)) Pixels[unsigned(Y * Width + X)] = 1;
+                    if (IsFilled(X + DX, Y + DY)) Pixels[unsigned(Y * Width + X)] = 1;
         }
         return Pixels;
+    }
+
+    inline std::array<unsigned char, Width * Height> Raster(bool MainQuest)
+    {
+        return Outline([MainQuest](int X, int Y){ return GlyphPixel(MainQuest, X, Y); });
+    }
+
+    // Half steps on the quest grid keep the same two-pixel ink border at HUD size.
+    enum class Service { Sword, Shield, Potion, Anvil };
+    inline std::array<unsigned char, Width * Height> ServiceRaster(Service Symbol)
+    {
+        static const char* const Shapes[][14] = {
+            { "............", ".........###", "........####", ".......####.",
+              "......####..", ".....####...", ".##.####....", ".######.....",
+              "..####......", "...####.....", "..##.##.....", ".##.........",
+              "###.........", "............" },
+            { "............", ".....##.....", "..########..", "############",
+              "#####..#####", "###......###", ".####..####.", ".####..####.",
+              "..###..###..", "..########..", "...######...", "....####....",
+              ".....##.....", "............" },
+            { "............", "...######...", "...######...", "....#..#....",
+              "....#..#....", "...##..##...", "..#......#..", ".##....####.",
+              ".##########.", ".##########.", ".##########.", "..########..",
+              "...######...", "............" },
+            { "............", "............", "....########", "....########",
+              "############", ".##########.", "..########..", "....#####...",
+              ".....###....", "....#####...", "...#######..", "..#########.",
+              "............", "............" }
+        };
+        return Outline([Symbol](int X, int Y)
+        {
+            return X >= 4 && X < 28 && Y >= 6 && Y < 34 &&
+                Shapes[unsigned(Symbol)][(Y - 6) / 2][(X - 4) / 2] == '#';
+        });
     }
 }

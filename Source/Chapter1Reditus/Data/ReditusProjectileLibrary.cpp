@@ -223,13 +223,27 @@ void UReditusProjectileLibrary::ExecuteGenericTableSkill(AActor* Skill)
     // Inherited generic implementations work for designer-created children. A legacy
     // override calling its formerly empty parent must not execute an additional action.
     if (!DeclaringClass || DeclaringClass->GetPathName() != TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Skills/BP_BattleTechsBase.BP_BattleTechsBase_C")) return;
-    if (ReditusProjectilePrivate::Name(Skill->GetClass(), Skill, TEXT("SkillID")) == TEXT("EarthSlam"))
+    const FName SkillID = ReditusProjectilePrivate::Name(Skill->GetClass(), Skill, TEXT("SkillID"));
+    if (SkillID==TEXT("CatScratchFever"))
     {
-        if (Skill->FindComponentByClass<UReditusEarthSlamAction>()) return;
+        if (Skill->FindComponentByClass<UReditusCatFeverAction>()) return;
+        if (auto* Single=FindFProperty<FBoolProperty>(Skill->GetClass(),TEXT("OneUnitAttack?")))
+            Single->SetPropertyValue_InContainer(Skill,false);
+        auto* Swipe=NewObject<UReditusCatFeverAction>(Skill);
+        Skill->AddInstanceComponent(Swipe);
+        Swipe->RegisterComponent();
+        return;
+    }
+    if (SkillID == TEXT("EarthSlam") || SkillID == TEXT("BellySlam"))
+    {
+        if (Skill->FindComponentByClass<UReditusEarthSlamAction>() ||
+            Skill->FindComponentByClass<UReditusBellySlamAction>()) return;
         // The guard Blueprint uses this flag independently of the damage scope.
         if (auto* Single = FindFProperty<FBoolProperty>(Skill->GetClass(), TEXT("OneUnitAttack?")))
             Single->SetPropertyValue_InContainer(Skill, false);
-        auto* Slam = NewObject<UReditusEarthSlamAction>(Skill);
+        UActorComponent* Slam = SkillID == TEXT("BellySlam")
+            ? static_cast<UActorComponent*>(NewObject<UReditusBellySlamAction>(Skill))
+            : NewObject<UReditusEarthSlamAction>(Skill);
         Skill->AddInstanceComponent(Slam);
         Slam->RegisterComponent();
         return;
@@ -331,6 +345,88 @@ namespace ReditusProjectilePrivate
     }
 }
 
+
+UReditusCatFeverAction::UReditusCatFeverAction()
+{
+    PrimaryComponentTick.bCanEverTick=true;
+}
+void UReditusCatFeverAction::BeginPlay()
+{
+    Super::BeginPlay();
+    using namespace ReditusProjectilePrivate;
+    auto* Skill=GetOwner();
+    ResolveAreaTargets(Skill,Targets);
+    auto* Battle=Object(Skill,TEXT("battleController"));
+    auto* Caster=Cast<AActor>(Object(Battle,TEXT("currentAttackingUnit")));
+    if (!Caster) return;
+    auto* Original=Cast<UPaperFlipbookComponent>(Object(Caster,TEXT("Pixel2D")));
+    if (!Original) Original=Caster->FindComponentByClass<UPaperFlipbookComponent>();
+    auto* Frames=LoadObject<UPaperFlipbook>(nullptr,TEXT("/Game/CampOverlook/Art/F_RC2_HissFever.F_RC2_HissFever"));
+    if (!Original || !Frames) return;
+    Rake=LoadObject<UPaperFlipbook>(nullptr,TEXT("/Game/CampOverlook/Art/F_RC2_HissRake.F_RC2_HissRake"));
+    // PaperZD continues to own the original sprite and its regular attack notifies.
+    auto* Effect=NewObject<UPaperFlipbookComponent>(Caster);
+    Effect->SetupAttachment(Original);
+    Effect->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Effect->SetFlipbook(Frames);
+    Effect->SetMaterial(0,Original->GetMaterial(0));
+    Effect->SetLooping(false);
+    Effect->RegisterComponent();
+    Body=Original;
+    Swipe=Effect;
+    WasVisible=Original->IsVisible();
+    Original->SetVisibility(false,false);
+    Effect->PlayFromStart();
+}
+void UReditusCatFeverAction::OnUnregister()
+{
+    for (auto& Mark : Claws) if (Mark.IsValid()) Mark->DestroyComponent();
+    Claws.Reset();
+    if (Swipe.IsValid()) Swipe->DestroyComponent();
+    if (Body.IsValid()) Body->SetVisibility(WasVisible,false);
+    Super::OnUnregister();
+}
+void UReditusCatFeverAction::TickComponent(float Dt,ELevelTick Tick,FActorComponentTickFunction* Fn)
+{
+    Super::TickComponent(Dt,Tick,Fn);
+    using namespace ReditusProjectilePrivate;
+    Age+=Dt;
+    auto* Skill=GetOwner();
+    auto* Battle=Object(Skill,TEXT("battleController"));
+    auto Active=[Skill,Battle](){return IsValid(Skill) && IsValid(Battle) && Object(Battle,TEXT("currentSkill"))==Skill;};
+    if (!Active()) { DestroyComponent();return; }
+    if (Rake && Swipe.IsValid() && Age>=.45f && Claws.Num()==0)
+    {
+        for (auto& Member : Targets)
+        {
+            auto* Unit=Member.Get();
+            if (!Unit || !CanTakeAreaHit(Unit)) continue;
+            auto* Sprite=Unit->FindComponentByClass<UPaperFlipbookComponent>();
+            auto* Mark=NewObject<UPaperFlipbookComponent>(GetOwner());
+            Mark->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Mark->SetFlipbook(Rake);
+            Mark->SetMaterial(0,Swipe->GetMaterial(0));
+            Mark->SetWorldLocation((Sprite ? Sprite->GetComponentLocation() : Unit->GetActorLocation())+FVector(0,32,14));
+            Mark->SetLooping(false);
+            Mark->RegisterComponent();
+            Mark->PlayFromStart();
+            Claws.Add(Mark);
+        }
+    }
+    if (!Hit && Age>=.52f)
+    {
+        Hit=true;
+        auto* Skills=LoadObject<UDataTable>(nullptr,SkillPath);
+        for (auto& Target:Targets)
+            if (Active() && CanTakeAreaHit(Target.Get()))
+                UReditusTableBuffLibrary::ApplySkillBuffRows(Skill,Skills,Target.Get());
+        if (Active()) DealAreaDamage(Skill,Targets,Active);
+    }
+    if (Age<.94f) return;
+    DestroyComponent();
+    if (Active()) Broadcast(Skill,TEXT("OnSkillUsed"));
+}
+
 void UReditusEarthSlamAction::BeginPlay()
 {
     Super::BeginPlay();
@@ -430,6 +526,143 @@ void UReditusEarthSlamAction::TickComponent(float Dt, ELevelTick Tick, FActorCom
     const bool bStillCurrent = ReditusProjectilePrivate::Object(Battle, TEXT("currentSkill")) == Skill;
     DestroyComponent();
     if (bStillCurrent) ReditusProjectilePrivate::Broadcast(Skill, TEXT("OnSkillUsed"));
+}
+
+UReditusBellySlamAction::UReditusBellySlamAction()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+UReditusBellySlamAction* UReditusBellySlamAction::Current(AActor* Caster)
+{
+    using namespace ReditusProjectilePrivate;
+    if (!IsValid(Caster)) return nullptr;
+    auto* Battle = Object(Caster, TEXT("battleController"));
+    if (Object(Battle, TEXT("currentAttackingUnit")) != Caster) return nullptr;
+    auto* Skill = Cast<AActor>(Object(Battle, TEXT("currentSkill")));
+    return IsValid(Skill) ? Skill->FindComponentByClass<UReditusBellySlamAction>() : nullptr;
+}
+
+bool UReditusBellySlamAction::IsBellySlamActive(AActor* Caster)
+{
+    return Current(Caster) != nullptr;
+}
+
+void UReditusBellySlamAction::BeginPlay()
+{
+    Super::BeginPlay();
+    using namespace ReditusProjectilePrivate;
+    StartedAt = GetWorld()->GetTimeSeconds();
+    auto* Battle = Object(GetOwner(), TEXT("battleController"));
+    Attacker = Cast<AActor>(Object(Battle, TEXT("currentAttackingUnit")));
+    // Resolve the target side only once, including for confused attackers.
+    ResolveAreaTargets(GetOwner(), Targets);
+}
+
+void UReditusBellySlamAction::ReleaseBellySlam(AActor* Caster, UParticleSystem* Dust, UParticleSystem* Shockwave)
+{
+    using namespace ReditusProjectilePrivate;
+    auto* Slam = Current(Caster);
+    if (!Slam || Slam->ReleasedAt >= 0.f || Slam->Attacker.Get() != Caster) return;
+    auto* Battle = Cast<AActor>(Object(Caster, TEXT("battleController")));
+    Slam->ReleasedAt = Slam->GetWorld()->GetTimeSeconds();
+    auto* Body = Cast<USceneComponent>(Object(Caster, TEXT("Pixel2D")));
+    Slam->Origin = Body && Body->DoesSocketExist(TEXT("SlamImpact"))
+        ? Body->GetSocketLocation(TEXT("SlamImpact")) : Caster->GetActorLocation();
+    // The sprite's shadow extends below the battle floor. Keep the wave just above it.
+    Slam->Origin.Z = Caster->GetActorLocation().Z + 4.f;
+    if (Dust)
+    {
+        const auto* Camera = UGameplayStatics::GetPlayerCameraManager(Caster, 0);
+        const FVector Front = Camera ? (Camera->GetCameraLocation() - Slam->Origin).GetSafeNormal2D() : FVector::RightVector;
+        const FVector Across = FVector::CrossProduct(Front, FVector::UpVector);
+        for (int32 I = -1; I <= 1; ++I)
+        {
+            const FVector Spot = Slam->Origin + Front * 38.f + Across * (I * 130.f);
+            Slam->DustPuffs.Add(UGameplayStatics::SpawnEmitterAtLocation(Caster, Dust, Spot,
+                FRotator::ZeroRotator, FVector(I == 0 ? .48f : .36f)));
+        }
+    }
+    Slam->Waves.SetNum(Slam->Targets.Num());
+    for (int32 Index = 0; Index < Slam->Targets.Num(); ++Index)
+    {
+        auto* Target = Slam->Targets[Index].Get();
+        if (!CanTakeAreaHit(Target)) continue;
+        UReditusATBComponent::ShowBlockCue(Battle, Target);
+        if (!Shockwave) continue;
+        const FRotator Facing = (Target->GetActorLocation() - Slam->Origin).GetSafeNormal2D().Rotation();
+        Slam->Waves[Index] = UGameplayStatics::SpawnEmitterAtLocation(Caster, Shockwave, Slam->Origin, Facing, FVector(.8f, .8f, .25f));
+    }
+}
+
+void UReditusBellySlamAction::OnUnregister()
+{
+    for (auto& Puff : DustPuffs)
+        if (Puff.IsValid()) Puff->DestroyComponent();
+    DustPuffs.Reset();
+    for (auto& Wave : Waves)
+        if (Wave.IsValid()) Wave->DestroyComponent();
+    Waves.Reset();
+    Super::OnUnregister();
+}
+
+void UReditusBellySlamAction::Finish(bool bAdvanceTurn)
+{
+    auto* Skill = GetOwner();
+    DestroyComponent();
+    if (bAdvanceTurn && IsValid(Skill)) ReditusProjectilePrivate::Broadcast(Skill, TEXT("OnSkillUsed"));
+}
+
+void UReditusBellySlamAction::TickComponent(float DeltaTime, ELevelTick Tick, FActorComponentTickFunction* Function)
+{
+    Super::TickComponent(DeltaTime, Tick, Function);
+    using namespace ReditusProjectilePrivate;
+    auto* Caster = Attacker.Get();
+    if (Current(Caster) != this) { Finish(false); return; }
+    if (!CanTakeAreaHit(Caster) || Flag(Caster->GetClass(), Caster, TEXT("Staggered"), false)
+        || !Targets.Num()) { Finish(true); return; }
+    const float Now = GetWorld()->GetTimeSeconds();
+    if (ReleasedAt < 0.f)
+    {
+        // A missing or interrupted contact key must never cause a late hit or stall ATB.
+        if (Now - StartedAt > 4.f) Finish(true);
+        return;
+    }
+    constexpr float Travel = UReditusATBComponent::BlockCueLead;
+    const float Age = Now - ReleasedAt;
+    const float T = FMath::Clamp(Age / Travel, 0.f, 1.f);
+    for (int32 Index = 0; !bHit && Index < Waves.Num(); ++Index)
+    {
+        auto* Wave = Waves[Index].Get();
+        auto* Target = Targets[Index].Get();
+        if (!Wave) continue;
+        if (!Target) { Wave->DestroyComponent(); continue; }
+        FVector Endpoint = Target->GetActorLocation();
+        Endpoint.Z = Origin.Z;
+        Wave->SetWorldLocation(FMath::Lerp(Origin, Endpoint, T));
+        // Flatten the dome vertically to keep the travelling front below the guard icons.
+        const float Radius = .8f + T * .45f;
+        Wave->SetWorldScale3D(FVector(Radius, Radius, .25f));
+    }
+    if (!bHit && Age + KINDA_SMALL_NUMBER >= Travel)
+    {
+        bHit = true;
+        for (auto& Puff : DustPuffs)
+            if (Puff.IsValid()) Puff->DeactivateSystem();
+        for (auto& Wave : Waves)
+            if (Wave.IsValid()) Wave->DeactivateSystem();
+        auto* Skill = GetOwner();
+        DealAreaDamage(Skill, Targets, [this, Caster] { return Current(Caster) == this; });
+        auto* Skills = LoadObject<UDataTable>(nullptr, SkillPath);
+        for (const auto& Victim : Targets)
+        {
+            if (Current(Caster) != this) return;
+            if (CanTakeAreaHit(Victim.Get()))
+                UReditusTableBuffLibrary::ApplySkillBuffRows(Skill, Skills, Victim.Get());
+        }
+    }
+    // The authored recovery ends one second after contact. Leave before the clip loops.
+    if (Age >= .93f) Finish(true);
 }
 
 void UReditusProjectilePresentationComponent::HandlePartyImpact(const TArray<TWeakObjectPtr<AActor>>& Targets)

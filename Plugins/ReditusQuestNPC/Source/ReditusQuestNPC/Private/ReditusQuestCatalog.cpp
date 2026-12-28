@@ -1,5 +1,23 @@
 #include "ReditusQuestCatalog.h"
 
+FText FReditusQuestDefinition::GetReturnInstructions(FName CurrentStage) const
+{
+    if (!ReturnInstructions.IsEmpty()) return ReturnInstructions;
+    // A custom counter can have a real item cost, as in Airloft's seven salvage finds.
+    bool NeedsReturn = TurnInItems.Num() > 0;
+    for (const auto& Stage : Stages)
+    {
+        if (Stage.StageID != CurrentStage) continue;
+        for (const auto& Task : Stage.Objectives)
+            if (!Task.Optional && (Task.Kind == EReditusQuestObjectiveKind::DefeatEnemy
+                || Task.Kind == EReditusQuestObjectiveKind::CollectItem
+                || Task.Kind == EReditusQuestObjectiveKind::CollectAnyRecipe))
+                NeedsReturn = true;
+        break;
+    }
+    return NeedsReturn ? NSLOCTEXT("ReditusQuests", "CollectionReturn", "Return to the quest giver.") : FText::GetEmpty();
+}
+
 namespace ReditusQuestCatalog
 {
     FDataTableRowHandle Canonical(FDataTableRowHandle Reference)

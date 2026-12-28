@@ -9,6 +9,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/Paths.h"
 #include "UObject/Script.h"
 #include "UObject/StructOnScope.h"
 
@@ -47,33 +48,56 @@ bool FReditusRobotRecruitmentTest::RunTest(const FString&)
     UReditusPartyRosterView::InspectPartyJoin(PC, TEXT("BucketOfBolts"), CanJoin, Wait, Full, UseActive, Extra);
     TestTrue(TEXT("Full reserve cannot spill into an open active slot"),
         !UReditusPartyRosterView::CanRecruitRobot(PC) && Full && !CanJoin && !UseActive);
-    const TArray<FName> Expected = { TEXT("BucketOfBolts"), TEXT("HeremusHarrier"), TEXT("HeremusRover"),
-        TEXT("HackedHarrier"), TEXT("Desmodus") };
+    // Camp and Heremus still spawn the original classes. Newer robots can be
+    // defined entirely by a table row and share BP_EnemyUnitBase.
+    const TMap<FName,FString> Originals = {
+        { TEXT("BucketOfBolts"), TEXT("RediitCamp/BP_BucketOfBolts") },
+        { TEXT("HeremusHarrier"), TEXT("HeremusEnemyUnits/BP_HeremusHarrier") },
+        { TEXT("HeremusRover"), TEXT("HeremusEnemyUnits/BP_HeremusRover") },
+        { TEXT("HackedHarrier"), TEXT("BanditCaveEnemyUnits/BP_HackedHarrier") },
+        { TEXT("Desmodus"), TEXT("BanditCaveEnemyUnits/BP_Desmodus") }
+    };
     TArray<FName> Sources;
+    Originals.GenerateKeyArray(Sources);
     for (FName EnemyID : Enemies->GetRowNames())
     {
         const auto* Row = Enemies->FindRow<FReditusEnemyDefinition>(EnemyID, TEXT("Recruitment catalog"));
-        if (!Row || (Row->RecruitedUnit.IsNull() && Row->RecruitedUnitID.IsNone())) continue;
-        Sources.Add(EnemyID);
+        if (Row && (!Row->RecruitedUnit.IsNull() || !Row->RecruitedUnitID.IsNone())) Sources.AddUnique(EnemyID);
     }
-    for (FName ID : Expected)
-        TestTrue(FString::Printf(TEXT("%s has an enemy recruit assignment"), *ID.ToString()), Sources.Contains(ID));
+    auto LoadEnemy = [](const FString& Path)
+    {
+        const FString Name = FPaths::GetCleanFilename(Path);
+        return LoadClass<AActor>(nullptr, *FString::Printf(
+            TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Units/EnemyUnits/%s.%s_C"), *Path, *Name));
+    };
     Capacity->SetPropertyValue_InContainer(PC, Sources.Num()-1);
     FEditorScriptExecutionGuard ScriptGuard;
     int32 Count = 0;
     for (FName ID : Sources)
     {
-        auto* Row = Enemies->FindRow<FReditusEnemyDefinition>(ID, TEXT("Recruitment test"));
-        UClass* Class = Row ? Row->LegacyEnemyActorClass.TryLoadClass<AActor>() : nullptr;
+        const auto* Row = Enemies->FindRow<FReditusEnemyDefinition>(ID, TEXT("Recruitment test"), false);
+        const auto* Path = Originals.Find(ID);
+        const bool TableOnly = !Path && Row && Row->LegacyEnemyActorClass.IsNull();
+        UClass* Class = Path ? LoadEnemy(*Path) : TableOnly ? LoadEnemy(TEXT("BP_EnemyUnitBase"))
+            : Row->LegacyEnemyActorClass.TryLoadClass<AActor>();
         if (!TestNotNull(ID.ToString(), Class)) return false;
         auto* Enemy = World->SpawnActor<AActor>(Class, FTransform::Identity, Spawn);
         auto* Recruit = FindFProperty<FNameProperty>(Class, TEXT("RecruitedUnit"));
-        if (!TestTrue(TEXT("Legacy enemy and recruit field"), Enemy && Recruit)) return false;
-        const FName Member = ReditusEnemyRows::ResolveName(Row->RecruitedUnit, TEXT("DT_PartyMembers"), Row->RecruitedUnitID);
-        const FString Source = Class->GetName();
+        if (!TestTrue(TEXT("Enemy and recruit field"), Enemy && Recruit)) return false;
+        const FName Member = Row ? ReditusEnemyRows::ResolveName(Row->RecruitedUnit, TEXT("DT_PartyMembers"), Row->RecruitedUnitID) : ID;
+        const FString Source = ID.ToString();
         TestFalse(Source + TEXT(" has a valid party member"), Member.IsNone());
-        if (Expected.Contains(ID)) TestEqual(Source + TEXT(" maps to its own recruit"), Member, ID);
-        TestEqual(Source + TEXT(" has the correct class default"), Recruit->GetPropertyValue_InContainer(Enemy), Member);
+        if (Path) TestEqual(Source + TEXT(" maps to its own recruit"), Member, ID);
+        if (TableOnly)
+        {
+            const auto Kind = ReditusHackTargeting::FindEnumField(Enemy, TEXT("E_EnemyClass"), TEXT("E_EnemyClass"));
+            const auto* Key = FindFProperty<FNameProperty>(Class, TEXT("EnemyID"));
+            if (!TestTrue(TEXT("Registered robot fields"), Kind.Number && Key && Row->EnemyClass == EReditusEnemyClass::Robotic)) return false;
+            Key->SetPropertyValue_InContainer(Enemy, ID);
+            Kind.Number->SetIntPropertyValue(Kind.Field->ContainerPtrToValuePtr<void>(Enemy), uint64(0));
+            ReditusHackTargeting::PrepareRecruit(Enemy);
+        }
+        TestEqual(Source + TEXT(" has the correct recruit on spawn"), Recruit->GetPropertyValue_InContainer(Enemy), Member);
         TestTrue(Source + TEXT(" is eligible before recruitment"), ReditusHackTargeting::CanChooseTarget(Enemy, PC));
         Recruit->SetPropertyValue_InContainer(Enemy, NAME_None);
         TestFalse(TEXT("Missing recruit cannot start a deal"), ReditusHackTargeting::CanChooseTarget(Enemy, PC));

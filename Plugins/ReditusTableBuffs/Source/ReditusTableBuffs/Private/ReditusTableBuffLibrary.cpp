@@ -23,6 +23,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogReditusTableBuffs, Log, All);
 namespace
 {
     const FName GuardUpTag(TEXT("Reditus.TableBuff.GuardUp"));
+    const FName SlowTag(TEXT("Reditus.TableBuff.Slow"));
     const FName CycleEndName(TEXT("OnCycleEndRequested"));
     const FName DefenseDownSlot(TEXT("Reditus.TableBuff.DefenseDown"));
     const FName AggroFocusSlot(TEXT("Reditus.TableBuff.AggroFocus"));
@@ -762,6 +763,8 @@ bool UReditusTableBuffState::Apply(AActor* InBattle, UActorComponent* Clock, UDa
     Callback.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(UReditusTableBuffState, OnOwnerCycleEnd));
     Delegate->AddUnique(Callback);
     if (Slot == GuardUpTag) ComponentTags.AddUnique(GuardUpTag);
+    // Haste and Slow replace one another in the same gauge slot.
+    if (ID == TEXT("Slow")) ComponentTags.AddUnique(SlowTag);
     if (Slot == AmpBlockSlot) ComponentTags.AddUnique(AmpBlockSlot);
     SetComponentTickEnabled(true);
     PlayBuffApplyFeedback(GetOwner(), Row);
@@ -859,6 +862,7 @@ void UReditusTableBuffState::Clear(bool bNormalExpiry, bool bKeepTiming)
     BuffTurnsRemaining = 0;
     AmpBlockTurnsRemaining = 0;
     ComponentTags.Remove(GuardUpTag);
+    ComponentTags.Remove(SlowTag);
     ComponentTags.Remove(AmpBlockSlot);
     SetComponentTickEnabled(false);
     if (auto* Delegate = CycleEndDelegate(BattleClock.Get()))
@@ -1119,6 +1123,10 @@ bool UReditusTableBuffLibrary::PassesLegacyBuffResistanceRoll(
 {
     if (!IsValid(Target) || !BuffClass.Get()) return false;
     const AActor* Battle = Cast<AActor>(ReadObject(Target, TEXT("battleController")));
+    // BP_BattleTechsBase reaches this roll for each recipient of a legacy skill.
+    // Blocked is the short-lived hit result. Defending alone isn't a timed block.
+    if (ReadBool(Target, TEXT("Blocked")) && ReadObject(Battle, TEXT("currentAttackingUnit")) != Target)
+        return false;
     const FName Status = EquipmentStatusForLegacyClass(BuffClass.Get());
     const auto Resistance = ReadEquipmentResistance(Target, Battle, Status);
     const float Chance = ReditusTableBuffRules::BuffApplicationChance(BaseChance, Resistance);
@@ -1201,7 +1209,7 @@ bool UReditusTableBuffLibrary::ApplySkillBuffRows(AActor* Skill, UDataTable* Ski
         // leave ApplyBuffs free to use its existing BP_Confusion fallback.
         bConfigured = true;
         const auto* Effect = Handle.DataTable->FindRow<FReditusTableBuffRow>(Handle.RowName, TEXT("Skill block"), false);
-        // Only the silk trap guarantees Slow. Other Slow sources keep the normal resistance roll.
+        // Webbing is a guaranteed status-only skill. The overworld trap uses ApplyWebTrapSlow.
         const bool bUnavoidable = ID == TEXT("Webbing") && Handle.RowName == TEXT("Slow");
         if (!bUnavoidable && Effect && Effect->bPreventedByBlock && ReadBool(EligibleTarget, TEXT("Blocked"))) continue;
         ApplyToRecipients(Caster, {EligibleTarget}, const_cast<UDataTable*>(Handle.DataTable), Handle.RowName, false, bUnavoidable);

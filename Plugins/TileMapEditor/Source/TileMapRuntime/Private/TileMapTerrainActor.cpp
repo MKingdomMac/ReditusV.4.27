@@ -2626,10 +2626,14 @@ bool ATileMapTerrainActor::IsContinuousSurfaceBlock(
 		return true;
 	}
 
-	// A directly covered cut still needs the authored modular topology. A block
-	// underneath is ordinary support, however, and must not force the cut back
-	// to HISM: its buried top is already suppressed by the occupied cell above.
-	return !HasBlock(GridPosition + FIntVector(0, 0, 1));
+	// Aligned cuts share a single wall. Falling back to a square-ended
+	// instance below the last cut reintroduces hard corners and interior
+	// side faces. Keep the authored fallback for non-matching footprints.
+	const FIntVector Above = GridPosition + FIntVector(0, 0, 1);
+	return !HasBlock(Above) ||
+		(!IsBlockExcludedFromContinuousTerrain(Above) &&
+		 IsContinuousDiagonalTileType(GetBlockTileType(Above)) &&
+		 GetBlockRotation(Above) % 4 == GetBlockRotation(GridPosition) % 4);
 }
 
 bool ATileMapTerrainActor::ShouldUseContinuousTerrainForBlock(
@@ -2820,6 +2824,8 @@ float ATileMapTerrainActor::GetContinuousTopSurfaceZ(
 		FMath::FloorToInt(LocalY / SafeGridSize);
 
 	float GreatestSurfaceDrop = 0.0f;
+	float StackDistanceSquared = ChamferWidth * ChamferWidth;
+	FVector2D FromStack = FVector2D::ZeroVector;
 	FVector2D WinningSurfaceGradient = FVector2D::ZeroVector;
 
 	struct FDropEdge
@@ -2874,13 +2880,13 @@ float ATileMapTerrainActor::GetContinuousTopSurfaceZ(
 			{
 				bool bSampleCoveredFromAbove = true;
 
-				// A continuous horizontal cut owns only half of its cell. The
+				// A 45-degree cut owns only half its cell, even on a
+				// multi-layer stack. The
 				// complementary half of the support block below remains a real top
 				// surface and must still participate in the cliff-lip height query.
 				// Treating the upper cell as a full square is what suppressed the
 				// chamfer on lower ledges beneath stacked diagonal cuts.
 				if (
-					IsContinuousSurfaceBlock(AboveSurfaceBlock) &&
 					IsContinuousDiagonalTileType(
 						GetBlockTileType(AboveSurfaceBlock)
 					)
@@ -2924,6 +2930,23 @@ float ATileMapTerrainActor::GetContinuousTopSurfaceZ(
 
 				if (bSampleCoveredFromAbove)
 				{
+					// A bevel must return to full height against a stacked
+					// wall. All cells sharing this edge query the same distance,
+					// including the cap at a rounded step corner.
+					const FVector2D Delta(
+						LocalX - FMath::Clamp(LocalX, MinimumX, MaximumX),
+						LocalY - FMath::Clamp(LocalY, MinimumY, MaximumY));
+					if (Delta.SizeSquared() < StackDistanceSquared &&
+						!IsContinuousDiagonalTileType(GetBlockTileType(AboveSurfaceBlock)) &&
+						!IsContinuousDiagonalTileType(GetBlockTileType(SurfaceBlock)) &&
+						!IsBlockExcludedFromContinuousTerrain(AboveSurfaceBlock) &&
+						IsContinuousSurfaceBlock(AboveSurfaceBlock) &&
+						!IsContinuousRampBlock(AboveSurfaceBlock) &&
+						!IsContinuousStairBlock(AboveSurfaceBlock))
+					{
+						StackDistanceSquared = Delta.SizeSquared();
+						FromStack = Delta;
+					}
 					continue;
 				}
 			}
@@ -3352,6 +3375,21 @@ float ATileMapTerrainActor::GetContinuousTopSurfaceZ(
 	if (GreatestSurfaceDrop <= SMALL_NUMBER)
 	{
 		return FlatTopZ;
+	}
+
+	if (StackDistanceSquared < ChamferWidth * ChamferWidth)
+	{
+		const float Distance = FMath::Sqrt(StackDistanceSquared);
+		if (Distance <= KINDA_SMALL_NUMBER)
+		{
+			return FlatTopZ;
+		}
+		const float T = Distance / ChamferWidth;
+		const float Fade = T * T * (3.0f - 2.0f * T);
+		const float Derivative = 6.0f * T * (1.0f - T) / ChamferWidth;
+		WinningSurfaceGradient = WinningSurfaceGradient * Fade -
+			FromStack * (GreatestSurfaceDrop * Derivative / Distance);
+		GreatestSurfaceDrop *= Fade;
 	}
 
 	OutNormal = FVector(
@@ -5734,14 +5772,43 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 					return true;
 				};
 
-			if (!HasUniformLayerState(FIntVector(0, 0, 1)))
+			// The arc and both trimmed wall ends must use the same footprint
+			// all the way up a notch. Checking just one level either way leaves
+			// a triangular opening one layer below a change in stack height.
+			for (int32 Step : { -1, 1 })
 			{
-				return false;
+				for (int32 Dz = Step; Layer + Dz >= 0; Dz += Step)
+				{
+					const FIntVector Offset(0, 0, Dz);
+					if (!HasUniformLayerState(Offset))
+					{
+						return false;
+					}
+					if (!IsContinuousSurfaceBlock(SurfaceCells[0] + Offset))
+					{
+						break;
+					}
+					int32 Count = 0;
+					for (const FIntVector& Cell : Cells)
+					{
+						const FIntVector Neighbor = Cell + Offset;
+						if (!HasBlock(Neighbor)) continue;
+						if (IsContinuousDiagonalTileType(GetBlockTileType(Neighbor)) ||
+							IsContinuousRampBlock(Neighbor) || IsContinuousStairBlock(Neighbor))
+						{
+							return false;
+						}
+						++Count;
+					}
+					if (Count == 4)
+					{
+						// A solid supporting floor closes the bottom of the notch.
+						if (Step > 0) return false;
+						break;
+					}
+				}
 			}
-
-			return
-				Layer == 0 ||
-				HasUniformLayerState(FIntVector(0, 0, -1));
+			return true;
 		};
 
 	// A visible lip endpoint beside a covered support cell must return to the
@@ -6693,7 +6760,10 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 
 			const int32 SurfaceSubdivisions =
 				DetailedEdgeSubdivisions;
-			const int32 SurfaceRowSize = SurfaceSubdivisions + 1;
+			// The lower cuts contribute walls only, with no buried top,
+			// intermediate lip or contact band between matching slices.
+			const bool bCoveredCut = HasBlock(GridPosition + FIntVector(0, 0, 1));
+			const int32 SurfaceRowSize = bCoveredCut ? 0 : SurfaceSubdivisions + 1;
 			TArray<int32> SurfaceVertexIndices;
 			SurfaceVertexIndices.Init(
 				INDEX_NONE,
@@ -6730,7 +6800,7 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 				SurfaceRowSize * SurfaceRowSize
 			);
 
-			for (int32 UIndex = 0; UIndex <= SurfaceSubdivisions; ++UIndex)
+			for (int32 UIndex = 0; UIndex < SurfaceRowSize; ++UIndex)
 			{
 				for (
 					int32 VIndex = 0;
@@ -6918,7 +6988,7 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 					);
 				};
 
-			for (int32 UIndex = 0; UIndex < SurfaceSubdivisions; ++UIndex)
+			for (int32 UIndex = 0; UIndex + 1 < SurfaceRowSize; ++UIndex)
 			{
 				for (
 					int32 VIndex = 0;
@@ -7030,6 +7100,7 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 					GridPosition.Z > 0 &&
 					CliffFootBlendHeight > KINDA_SMALL_NUMBER &&
 					IsContinuousSurfaceBlock(LowerDiagonalPosition) &&
+					!IsContinuousDiagonalTileType(GetBlockTileType(LowerDiagonalPosition)) &&
 					!IsContinuousRampBlock(LowerDiagonalPosition) &&
 					!IsContinuousStairBlock(LowerDiagonalPosition);
 
@@ -7062,17 +7133,14 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 							0.0f
 						)
 						: WallNormal;
-					FVector TopPoint;
-					FVector IgnoredTopNormal;
-					EvaluateDiagonalTop(
-						OriginalPoint,
-						TopPoint,
-						IgnoredTopNormal
-					);
-					const float ShoulderZ = FMath::Max(
-						BlockMinimum.Z,
-						TopPoint.Z - ChamferDepth
-					);
+					FVector TopPoint(RoundedPoint, BlockMinimum.Z + SafeGridSize);
+					float ShoulderZ = TopPoint.Z;
+					if (!bCoveredCut)
+					{
+						FVector IgnoredTopNormal;
+						EvaluateDiagonalTop(OriginalPoint, TopPoint, IgnoredTopNormal);
+						ShoulderZ = FMath::Max(BlockMinimum.Z, TopPoint.Z - ChamferDepth);
+					}
 
 					WallBottomPoints.Add(
 						FVector(
@@ -7155,6 +7223,10 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 						WallNormals[PointIndex + 1],
 						SafeGridSize
 					);
+					if (bCoveredCut)
+					{
+						continue;
+					}
 					AddContinuousCliffTopQuad(
 						Section,
 						WallShoulderPoints[PointIndex],
@@ -9019,7 +9091,7 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 			GridPosition + FIntVector(0, 0, 1);
 		const bool bHasAboveBlock = HasBlock(AbovePosition);
 
-		// A supported horizontal cut occupies only its triangular footprint.
+		// Both continuous and modular cuts leave half the support visible.
 		// The support block's ordinary top is otherwise suppressed by the mere
 		// presence of that upper cell, leaving the triangle complement open at
 		// the bottom of the diagonal wall. Emit only that visible complement,
@@ -9029,7 +9101,6 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 		// buried full-square face is introduced.
 		if (
 			bHasAboveBlock &&
-			IsContinuousSurfaceBlock(AbovePosition) &&
 			IsContinuousDiagonalTileType(
 				GetBlockTileType(AbovePosition)
 			)
@@ -9076,6 +9147,8 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 					}
 				};
 
+			const bool bRoundSupportSeam =
+				ShouldUseContinuousTerrainForBlock(AbovePosition);
 			auto AddRoundedSupportDiagonal =
 				[&](const FVector2D& Start, const FVector2D& End)
 				{
@@ -9092,11 +9165,9 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 							Alpha
 						);
 						AddSupportPoint(
-							RoundDiagonalTangentPoint(
-								OriginalPoint,
-								AbovePosition.Z,
-								nullptr
-							)
+							bRoundSupportSeam
+								? RoundDiagonalTangentPoint(OriginalPoint, AbovePosition.Z, nullptr)
+								: OriginalPoint
 						);
 					}
 				};
@@ -9319,6 +9390,12 @@ void ATileMapTerrainActor::BuildContinuousChunk(
 			auto EvaluateSupportDiagonalPoint =
 				[&](const FVector2D& OriginalPoint)
 				{
+					// The modular wall has a straight bottom edge.
+					if (!bRoundSupportSeam)
+					{
+						return OriginalPoint;
+					}
+
 					const float DiagonalAlpha =
 						SupportDiagonalLengthSquared > SMALL_NUMBER
 							? FMath::Clamp(

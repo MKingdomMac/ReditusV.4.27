@@ -28,6 +28,8 @@ public:
     UPROPERTY(EditInstanceOnly, Category="Collapse") TArray<AActor*> Fragments;
     UFUNCTION(BlueprintCallable, Category="Collapse") bool BakeCollapse();
     UPROPERTY(EditAnywhere, Category="Collapse") ULevelSequence* Collapse;
+    /** Keep the fall mandatory by default. Skipping still transfers the party. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Collapse") bool bAllowSkip = false;
     UPROPERTY(EditAnywhere, Category="Collapse") USoundBase* Rumble;
     UPROPERTY(EditAnywhere, Category="Collapse") UParticleSystem* Dust;
     UPROPERTY(EditAnywhere, Category="Collapse") FVector CameraOffset = FVector(46,478,474);
@@ -56,6 +58,7 @@ private:
     };
     TArray<FPatrol> Patrols;
     UFUNCTION() void PrepareEncounters();
+    UFUNCTION() void SkipCollapse();
     void MoveSpiders(APawn* Party, float Dt);
     void TrackFooting(APawn* Party);
     void RestoreSurfaceCheckpoint();

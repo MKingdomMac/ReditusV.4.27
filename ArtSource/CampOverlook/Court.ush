@@ -1,0 +1,15 @@
+// Original rooftop set dressing uses a colour swatch. All architectural faces
+// carry a negative light tag in UV2 and are UV-mapped into Court.aseprite.
+float painted=1.-step(-.5,BlueGlow.y);
+float3 swatch=pow(saturate(float3(RG.xy,BlueGlow.x)),2.2);
+float3 pigment=lerp(swatch,Art.rgb,painted);
+float pane=lerp(saturate(BlueGlow.y),Mask.r,painted);
+float3 tangent=normalize(lerp(float3(0.,0.,1.),Relief.rgb,painted));
+float3 normal=float3(tangent.xy*DepthScale,tangent.z);
+Base=pigment*lerp(.93,.21,pane);
+float3 fill=float3(.54,.50,.54);
+// Preserve the painted variation across panes. Only painted glass has a
+// Prologue-style frosted core, so the mortar and iron tracery stay dark.
+Glow=pigment*fill+pane*(pigment*PaneStrength*float3(1.,.49,.22)+painted*Frost.rgb);
+Alpha=lerp(1.,Opacity,painted);
+return normalize(normal);

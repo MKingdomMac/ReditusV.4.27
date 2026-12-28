@@ -158,6 +158,10 @@ struct FDialogueNode
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialogue Node")
 	bool bDrawBubbleComment;
+
+	/** Seconds to hold this line before showing Advance. Zero uses normal input timing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialogue Node", meta = (ClampMin = "0", Units = "s", DisplayName = "Advance Delay"))
+	float AdvanceDelay = 0.f;
 };
 
 class UGameInstance;

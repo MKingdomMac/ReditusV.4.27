@@ -1,15 +1,24 @@
 #include "ReditusSequenceSkip.h"
+#include "MovieSceneSequenceTickManager.h"
+#include "Dialogue.h"
+#include "LatentActions.h"
+#include "TimerManager.h"
 #include "ReditusQuestNPCReflection.h"
 #include "ReditusQuestSequenceGate.h"
 #include "LevelSequenceActor.h"
 #include "LevelSequencePlayer.h"
 #include "MovieSceneSequencePlayer.h"
+#include "MovieScene.h"
+#include "MovieSceneSequence.h"
+#include "Sections/MovieSceneEventTriggerSection.h"
+#include "Sections/MovieSceneSubSection.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Level.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "Kismet/GameplayStatics.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
@@ -18,6 +27,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateColorBrush.h"
 #include "Components/Border.h"
+#include "Components/PanelWidget.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
@@ -46,26 +56,61 @@ namespace
         return IsValid(Actor) && Actor->GetWorld() == Controller->GetWorld() ? Actor : nullptr;
     }
 
-    // AfterBattleDrama plays these actors directly, outside the controller's
-    // Play Level Sequence node. Their dialogue still needs the normal resume
-    // callback, including when the last line closes via voice or auto-advance.
-    UMovieSceneSequencePlayer* OutpostDialoguePlayer(UWorld* World)
+    bool HasUnansweredChoice(APlayerController* Controller)
     {
-        if (!World || !World->PersistentLevel ||
-            UGameplayStatics::GetCurrentLevelName(World, true) != TEXT("Heremus")) return nullptr;
-        static const FName Names[] = { TEXT("AugustusAssBeat"), TEXT("AugustusFleeing") };
-        for (FName Name : Names)
+        if (!IsValid(Controller)) return false;
+        auto* Dialogue = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")));
+        if (!IsValid(Dialogue) || !Dialogue->IsInViewport() || !Dialogue->IsVisible()) return false;
+        auto* Replies = Cast<UPanelWidget>(ReditusQuestNPCReflection::ReadObject(Dialogue, TEXT("PlayerVBox")));
+        return IsValid(Replies) && Replies->GetChildrenCount() > 0;
+    }
+
+    // Walk event tracks in playback order. A jump directly to the final frame
+    // bypasses the directors which open dialogue, including in nested shots.
+    void CollectCinematicCues(UMovieSceneSequence* Sequence, TArray<FFrameTime>& Times, int32 Depth = 0)
+    {
+        auto* Scene = IsValid(Sequence) ? Sequence->GetMovieScene() : nullptr;
+        if (!Scene || Depth > 16) return;
+        for (auto* Section : Scene->GetAllSections())
         {
-            auto* Actor = FindObjectFast<ALevelSequenceActor>(World->PersistentLevel, Name);
-            auto* Player = IsValid(Actor) ? Actor->GetSequencePlayer() : nullptr;
-            if (IsValid(Player) && (Player->IsPlaying() || Player->IsPaused())) return Player;
+            if (!IsValid(Section) || !Section->IsActive()) continue;
+            if (auto* Events = Cast<UMovieSceneEventTriggerSection>(Section))
+            {
+                for (FFrameNumber Key : Events->EventChannel.GetData().GetTimes())
+                    if (Events->GetRange().Contains(Key)) Times.Add(FFrameTime(Key));
+            }
+            else if (auto* Shot = Cast<UMovieSceneSubSection>(Section))
+            {
+                if (!Shot->HasStartFrame() || !Shot->GetSequence()) continue;
+                TArray<FFrameTime> Inner;
+                CollectCinematicCues(Shot->GetSequence(), Inner, Depth + 1);
+                const auto ToParent = Shot->OuterToInnerTransform().InverseFromAllFirstWarps();
+                for (auto Time : Inner)
+                {
+                    const auto Outer = Time * ToParent;
+                    if (Shot->GetRange().Contains(Outer.FloorToFrame())) Times.Add(Outer);
+                }
+            }
         }
-        return nullptr;
     }
 
     bool SkipKey(const FKey& Key)
     {
         return Key == EKeys::LeftShift || Key == EKeys::RightShift || Key == EKeys::Gamepad_RightTrigger;
+    }
+
+    bool AdvancesStory(const FKey& Key, const APlayerController* Controller)
+    {
+        // Ignore confirm even between lines, before the next dialogue has focus.
+        if (Key == EKeys::LeftMouseButton || Key == EKeys::E || Key == EKeys::Enter ||
+            Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom) return true;
+        if (!Controller || !Controller->PlayerInput) return false;
+        // SequecePlay is the spelling of the existing action in DefaultInput.ini.
+        static const FName Actions[] = { TEXT("MenuConfirm"), TEXT("Play"), TEXT("SequecePlay") };
+        for (const FName& Action : Actions)
+            for (const auto& Mapping : Controller->PlayerInput->GetKeysForAction(Action))
+                if (Mapping.Key == Key) return true;
+        return false;
     }
 
     const FBoolProperty* LegacyInputBlockField(APlayerController* Controller)
@@ -158,8 +203,7 @@ namespace
         virtual bool HandleMouseButtonDownEvent(FSlateApplication& App, const FPointerEvent& Event) override
         {
             (void)App;
-            (void)Event;
-            if (Owner.IsValid()) Owner->ObserveInputDevice(false);
+            if (Owner.IsValid()) Owner->HandleKey(Event.GetEffectingButton(), true);
             return false;
         }
     private:
@@ -167,8 +211,18 @@ namespace
     };
 }
 
+void UReditusSequenceSkipNotice::PositionNotice(bool bHint)
+{
+    if (!NoticeSlot) return;
+    // The hint shares the footer corner. Hold progress and blocked feedback
+    // stay clear of subtitles at the top right.
+    NoticeSlot->SetAnchors(bHint ? FAnchors(.035f, .975f) : FAnchors(.98f, .04f));
+    NoticeSlot->SetAlignment(bHint ? FVector2D(0.f, 1.f) : FVector2D(1.f, 0.f));
+}
+
 void UReditusSequenceSkipNotice::SetMessage(const FText& Message)
 {
+    PositionNotice(false);
     Notice = Message;
     HoldProgress = -1.f;
     if (Caption) Caption->SetText(Notice);
@@ -180,6 +234,7 @@ void UReditusSequenceSkipNotice::SetMessage(const FText& Message)
 void UReditusSequenceSkipNotice::SetPrompt(const FText& Binding, UTexture2D* Glyph)
 {
     SetMessage(NSLOCTEXT("ReditusSequence", "SkipPrompt", "Hold to skip"));
+    PositionNotice(true);
     if (!Glyph && PromptKey && PromptKeycap)
     {
         PromptKey->SetText(Binding);
@@ -197,6 +252,7 @@ void UReditusSequenceSkipNotice::SetPrompt(const FText& Binding, UTexture2D* Gly
 
 void UReditusSequenceSkipNotice::SetProgress(float Progress)
 {
+    if (HoldProgress < 0.f) PositionNotice(false);
     HoldProgress = FMath::Clamp(Progress, 0.f, 1.f);
     Notice = FText::Format(NSLOCTEXT("ReditusSequence", "HoldingSkip", "Skipping... {0}%"),
         FText::AsNumber(FMath::RoundToInt(HoldProgress * 100.f)));
@@ -261,9 +317,8 @@ TSharedRef<SWidget> UReditusSequenceSkipNotice::RebuildWidget()
     ProgressBar->SetVisibility(HoldProgress >= 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     BarBounds->SetContent(ProgressBar);
     Rows->AddChildToVerticalBox(BarBounds);
-    auto* NoticeSlot = Canvas->AddChildToCanvas(Border);
-    NoticeSlot->SetAnchors(FAnchors(.98f, .04f));
-    NoticeSlot->SetAlignment(FVector2D(1.f, 0.f));
+    NoticeSlot = Canvas->AddChildToCanvas(Border);
+    PositionNotice(false);
     NoticeSlot->SetAutoSize(true);
     SetVisibility(ESlateVisibility::HitTestInvisible);
     return Super::RebuildWidget();
@@ -312,7 +367,7 @@ TStatId UReditusSequenceSkipSubsystem::GetStatId() const
     RETURN_QUICK_DECLARE_CYCLE_STAT(UReditusSequenceSkipSubsystem, STATGROUP_Tickables);
 }
 
-bool UReditusSequenceSkipSubsystem::Configure(ALevelSequenceActor* Actor, bool AllowSkip, FReditusSequenceSkipHandoff Handoff)
+bool UReditusSequenceSkipSubsystem::Configure(ALevelSequenceActor* Actor, bool AllowSkip, FReditusSequenceSkipHandoff Handoff, bool UsePlayerFinish, bool RestoreInputOnSkip)
 {
     if (!IsValid(Actor) || Actor->GetWorld() != GetTickableGameObjectWorld() || !Actor->GetSequencePlayer())
     {
@@ -326,7 +381,9 @@ bool UReditusSequenceSkipSubsystem::Configure(ALevelSequenceActor* Actor, bool A
     SequenceActor = Actor;
     SequencePlayer = Actor->GetSequencePlayer();
     OnSkipped = Handoff;
-    bAllowSkip = AllowSkip && OnSkipped.IsBound();
+    bUsePlayerFinish = UsePlayerFinish;
+    bRestoreInputOnSkip = RestoreInputOnSkip;
+    bAllowSkip = AllowSkip && (bUsePlayerFinish || OnSkipped.IsBound());
     PendingInputController.Reset();
     LastUnregisteredSequence.Reset();
     bUsesControllerSequence = ControllerSequenceActor(Controller) == Actor;
@@ -338,17 +395,23 @@ bool UReditusSequenceSkipSubsystem::Configure(ALevelSequenceActor* Actor, bool A
     }
     bNeedTriggerRelease = LastTriggerValue > .2f || (IsValid(Controller)
         && Controller->GetInputAnalogKeyState(EKeys::Gamepad_RightTriggerAxis) > .2f);
-    if (IsValid(Controller) && Controller->IsLocalController()) Controller->bShowMouseCursor = false;
+    if (IsValid(Controller) && Controller->IsLocalController())
+    {
+        Controller->bShowMouseCursor = false;
+        // PlayLevelSequence just removed the previous dialogue. Its widget can
+        // still own Slate focus, leaving the opening shot deaf to skip input.
+        if (!bPlaybackStarted && !HasGameInputFocus())
+            Controller->SetInputMode(FInputModeGameOnly());
+    }
     SequencePlayer->OnPlay.AddUniqueDynamic(this, &UReditusSequenceSkipSubsystem::SequenceStarted);
     SequencePlayer->OnPlayReverse.AddUniqueDynamic(this, &UReditusSequenceSkipSubsystem::SequenceStarted);
     SequencePlayer->OnFinished.AddUniqueDynamic(this, &UReditusSequenceSkipSubsystem::SequenceEnded);
     SequencePlayer->OnStop.AddUniqueDynamic(this, &UReditusSequenceSkipSubsystem::SequenceEnded);
-    if (AllowSkip && !OnSkipped.IsBound())
+    if (AllowSkip && !bAllowSkip)
         UE_LOG(LogTemp, Warning, TEXT("Configure Level Sequence Skipping needs an On Skipped handoff before Allow Skip can be enabled."));
     UE_LOG(LogReditusSequenceSkip, Display, TEXT("Configured %s (Allow Skip=%d, handoff bound=%d)."),
         *GetNameSafe(Actor), AllowSkip, OnSkipped.IsBound());
     RegisterInput();
-    ShowSkipPrompt();
     return !AllowSkip || bAllowSkip;
 }
 
@@ -382,7 +445,13 @@ void UReditusSequenceSkipSubsystem::ObserveInputDevice(bool bGamepad)
     if (!HasGameInputFocus() || (bHasObservedDevice && bUsingGamepad == bGamepad)) return;
     bHasObservedDevice = true;
     bUsingGamepad = bGamepad;
-    ShowSkipPrompt();
+    // Device changes (including stick motion) never reveal a hidden prompt.
+    if (NoticeWidget && NoticeSeconds > 0 && !bShowingProgress && CanSkipActiveSequence())
+    {
+        const double Remaining = NoticeSeconds;
+        ShowSkipPrompt();
+        NoticeSeconds = Remaining;
+    }
 }
 
 bool UReditusSequenceSkipSubsystem::HasGameInputFocus() const
@@ -406,6 +475,7 @@ bool UReditusSequenceSkipSubsystem::CanCapture() const
 void UReditusSequenceSkipSubsystem::ClearSequence()
 {
     ClearDialogueObservation();
+    FooterDialogue.Reset();
     if (NoticeWidget) NoticeWidget->RemoveFromParent();
     NoticeWidget = nullptr;
     NoticeSeconds = 0;
@@ -423,6 +493,8 @@ void UReditusSequenceSkipSubsystem::ClearSequence()
     SetAutoAdvance(nullptr, false);
     bUsesControllerSequence = bPlaybackStarted = false;
     bSequenceMayOwnMoveLock = bSequenceMayOwnLookLock = false;
+    bSeekingChoice = bUsePlayerFinish = false;
+    CueFrames.Reset();
     bAllowSkip = false;
     bKeyHeld = bTriggerHeld = bMouseHeld = false;
     bNeedTriggerRelease = LastTriggerValue > .2f;
@@ -432,7 +504,6 @@ void UReditusSequenceSkipSubsystem::ClearSequence()
 void UReditusSequenceSkipSubsystem::SequenceStarted()
 {
     bPlaybackStarted = true;
-    ShowSkipPrompt();
 }
 
 void UReditusSequenceSkipSubsystem::SequenceEnded()
@@ -460,15 +531,29 @@ UReditusSequenceSkipNotice* UReditusSequenceSkipSubsystem::EnsureNoticeWidget()
     return NoticeWidget->IsInViewport() ? NoticeWidget : nullptr;
 }
 
+bool UReditusSequenceSkipSubsystem::HasDialogueFooter() const
+{
+    auto* Dialogue = FooterDialogue.Get();
+    return Dialogue && Dialogue->IsInViewport() && Dialogue->IsVisible();
+}
+
+bool UReditusSequenceSkipSubsystem::IsSkipPromptVisible() const
+{
+    if (!CanSkipActiveSequence() || bSeekingChoice) return false;
+    if (HasDialogueFooter()) return !HasUnansweredChoice(FooterDialogue->GetOwningPlayer());
+    return bShowingProgress || NoticeSeconds > 0;
+}
+
 bool UReditusSequenceSkipSubsystem::ShowSkipPrompt()
 {
-    if (!CanSkipActiveSequence() || bShowingProgress) return false;
+    if (!CanSkipActiveSequence() || HasDialogueFooter() || bShowingProgress || bSeekingChoice ||
+        HasUnansweredChoice(UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0))) return false;
     auto* Notice = EnsureNoticeWidget();
     if (!Notice) return false;
     const FText Binding = IsUsingGamepad() ? NSLOCTEXT("ReditusSequence", "SkipGamepad", "RT") :
         NSLOCTEXT("ReditusSequence", "SkipKeyboard", "Shift");
     Notice->SetPrompt(Binding, GetSkipGlyph());
-    NoticeSeconds = 0;
+    NoticeSeconds = 4.0;
     return true;
 }
 
@@ -490,7 +575,8 @@ void UReditusSequenceSkipSubsystem::HideHoldProgress()
 {
     if (!bShowingProgress) return;
     bShowingProgress = false;
-    if (ShowSkipPrompt()) return;
+    // Releasing Shift must not reveal a hint that was hidden before the hold.
+    if (NoticeSeconds > 0 && ShowSkipPrompt()) return;
     if (NoticeWidget) NoticeWidget->RemoveFromParent();
     NoticeWidget = nullptr;
 }
@@ -556,16 +642,29 @@ void UReditusSequenceSkipSubsystem::RestoreGameplayInput()
 bool UReditusSequenceSkipSubsystem::BeginAttempt()
 {
     HeldSeconds = 0;
-    if (bAllowSkip && OnSkipped.IsBound()) { ShowHoldProgress(0); return true; }
+    if (CanSkipActiveSequence()) { ShowHoldProgress(0); return true; }
     ShowBlockedNotice();
     return false;
 }
 
 bool UReditusSequenceSkipSubsystem::HandleKey(const FKey& Key, bool Pressed, bool Repeat)
 {
-    if (!SkipKey(Key)) return false;
+    if (bSeekingChoice && Pressed) return SkipKey(Key);
+    if (!SkipKey(Key))
+    {
+        // Preserve the regular dialogue, choice and log actions on the same press.
+        if (Pressed && !Repeat && Key.IsValid() && CanSkipActiveSequence() && !HasDialogueFooter() &&
+            CanCapture() && !AdvancesStory(Key, UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0)))
+        {
+            ObserveInputDevice(Key.IsGamepadKey());
+            ShowSkipPrompt();
+        }
+        return false;
+    }
     if (!Pressed)
     {
+        if (Key == EKeys::Gamepad_RightTrigger && LastTriggerValue < .2f)
+            bNeedTriggerRelease = false; // Digital-only controller.
         const bool Owned = bConsumeKeyUntilRelease;
         bConsumeKeyUntilRelease = false;
         bKeyHeld = false;
@@ -577,7 +676,16 @@ bool UReditusSequenceSkipSubsystem::HandleKey(const FKey& Key, bool Pressed, boo
     if (!Repeat) ObserveInputDevice(Key.IsGamepadKey());
     bConsumeKeyUntilRelease = true;
     if (Key == EKeys::Gamepad_RightTrigger && bNeedTriggerRelease) return true;
-    if (!Repeat) bKeyHeld = BeginAttempt();
+    if (HasUnansweredChoice(UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0))) return true;
+    if (!Repeat && Key == EKeys::Gamepad_RightTrigger && CanSkipActiveSequence() && !IsSkipPromptVisible())
+    {
+        // Match the analog RT path for digital-only pads. Shift is reserved
+        // for the hold action. Other keys reveal the hint and pass through.
+        bNeedTriggerRelease = true;
+        ShowSkipPrompt();
+        return true;
+    }
+    if (!Repeat && !bTriggerHeld) bKeyHeld = BeginAttempt();
     return true;
 }
 
@@ -594,11 +702,23 @@ bool UReditusSequenceSkipSubsystem::HandleTrigger(float Value)
         return CanCapture() && Owned;
     }
     if (!CanCapture()) return false;
-    if (bNeedTriggerRelease) return Value > .2f;
+    if (bNeedTriggerRelease || bSeekingChoice) return Value > .2f;
+    if (Value > .55f && HasUnansweredChoice(UGameplayStatics::GetPlayerController(GetTickableGameObjectWorld(), 0)))
+    {
+        bNeedTriggerRelease = true;
+        return true;
+    }
     if (Value > .55f && !bTriggerHeld)
     {
+        // RT may send both a digital key and an axis event in the same frame.
+        if (CanSkipActiveSequence() && !IsSkipPromptVisible())
+        {
+            bNeedTriggerRelease = true;
+            ShowSkipPrompt();
+            return true;
+        }
         // Latch even for a blocked attempt so analog polling shows one notice.
-        BeginAttempt();
+        if (!bKeyHeld) BeginAttempt();
         bTriggerHeld = true;
     }
     return Value > .2f;
@@ -612,6 +732,7 @@ void UReditusSequenceSkipSubsystem::SetMouseHeld(bool Held)
         if (!bKeyHeld && !bTriggerHeld) { HeldSeconds = 0; HideHoldProgress(); }
         return;
     }
+    if (bSeekingChoice) return;
     ObserveInputDevice(false);
     bMouseHeld = CanCapture() && BeginAttempt();
 }
@@ -641,11 +762,7 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
     if (SequenceActor && (!IsValid(SequenceActor) || SequenceActor->GetWorld() != World || !IsValid(SequencePlayer)
         || (bUsesControllerSequence && CurrentActor != SequenceActor) || (bPlaybackStarted && !HasActiveSequence())))
         ClearSequence();
-    if (HasActiveSequence())
-    {
-        bPlaybackStarted = true;
-        if (!IsValid(NoticeWidget) || !NoticeWidget->IsInViewport()) ShowSkipPrompt();
-    }
+    if (HasActiveSequence()) bPlaybackStarted = true;
     else if (IsValid(CurrentActor) && CurrentActor != LastUnregisteredSequence.Get()
         && FindSequencePlayer(Controller))
     {
@@ -653,8 +770,20 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
         UE_LOG(LogReditusSequenceSkip, Warning, TEXT("%s started without Configure Level Sequence Skipping."), *GetNameSafe(CurrentActor));
     }
     if (PendingInputController.IsValid()) RestoreGameplayInput();
+    // A choice can open during the hold or via an authored play cue. Keep
+    // the original replies and prevent held input from crossing the answer.
+    if (HasActiveSequence() && HasUnansweredChoice(Controller))
+    {
+        bPlaySequenceCue = false;
+        if (bSeekingChoice || IsHoldingSkip() || IsSkipPromptVisible()) StopAtChoice();
+        return;
+    }
+    // Resuming a paused player can enqueue a delayed play or create the
+    // next dialogue. Give it a complete update before seeking further.
+    const bool ResumePending = bSeekingChoice && (bContinueRequested || bPlaySequenceCue);
     UpdateDialogueContinuation();
-    if (!CanCapture())
+    if (ResumePending) return;
+    if (!bSeekingChoice && !CanCapture())
     {
         bKeyHeld = bTriggerHeld = bMouseHeld = false;
         bNeedTriggerRelease = LastTriggerValue > .2f;
@@ -662,22 +791,40 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
         HideHoldProgress();
         return;
     }
-    if (!bAllowSkip || !(bKeyHeld || bTriggerHeld || bMouseHeld))
+    if (!bSeekingChoice)
     {
-        HeldSeconds = 0;
-        HideHoldProgress();
-        return;
-    }
-    HeldSeconds += Delta;
-    ShowHoldProgress(FMath::Clamp(static_cast<float>(HeldSeconds), 0.f, 1.f));
-    if (HeldSeconds < 1.0) return;
-    if (!OnSkipped.IsBound())
-    {
+        if (!bAllowSkip || !(bKeyHeld || bTriggerHeld || bMouseHeld))
+        {
+            HeldSeconds = 0;
+            HideHoldProgress();
+            return;
+        }
+        HeldSeconds += Delta;
+        ShowHoldProgress(FMath::Clamp(static_cast<float>(HeldSeconds), 0.f, 1.f));
+        if (HeldSeconds < 1.0) return;
         bKeyHeld = bTriggerHeld = bMouseHeld = false;
+        bNeedTriggerRelease = LastTriggerValue > .2f;
         HeldSeconds = 0;
-        ShowBlockedNotice();
-        return;
+        if (!CanSkipActiveSequence()) { ShowBlockedNotice(); return; }
+        bSeekingChoice = true;
+        NoticeSeconds = 0;
+        HideHoldProgress();
+        SetAutoAdvance(nullptr, false);
+        CueFrames.Reset();
+        auto* Sequence = SequencePlayer->GetSequence();
+        CollectCinematicCues(Sequence, CueFrames);
+        if (CueFrames.Num())
+        {
+            const auto Rate = Sequence->GetMovieScene()->GetTickResolution();
+            for (auto& Frame : CueFrames)
+                Frame = FFrameRate::TransformTime(Frame, Rate, SequencePlayer->GetFrameRate());
+            CueFrames.Sort();
+        }
     }
+    if (!CanSkipActiveSequence()) { StopAtChoice(); return; }
+    if (StepToNextCue(Controller)) return;
+    const bool UsePlayerFinish = bUsePlayerFinish;
+    const bool RestoreInputOnSkip = bRestoreInputOnSkip;
     // Take a snapshot of the original finish bindings after releasing our own
     // observer. A Stop or dialogue callback can configure the next scene.
     auto Handoff = OnSkipped;
@@ -687,7 +834,7 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
     const bool bRestoreNativeLook = bSequenceMayOwnLookLock;
     ClearSequence();
     auto Finished = Player->OnFinished;
-    const bool bUseFinishBinding = Finished.Contains(Handoff);
+    const bool bUseFinishBinding = UsePlayerFinish || Finished.Contains(Handoff);
     DismissSequenceDialogue(SkipController.Get());
     FMovieSceneSequencePlaybackParams EndPosition;
     if (IsValid(Player))
@@ -706,15 +853,92 @@ void UReditusSequenceSkipSubsystem::Tick(float DeltaTime)
     const bool bRestoreMove = bRestoreNativeMove && SkipController.IsValid() && SkipController->IsMoveInputIgnored();
     const bool bRestoreLook = bRestoreNativeLook && SkipController.IsValid() && SkipController->IsLookInputIgnored();
     const bool bRestoreBlueprint = IsLegacyInputBlocked(SkipController.Get());
-    if (bUseFinishBinding) Finished.Broadcast();
-    else Handoff.ExecuteIfBound();
-    if (!IsValid(SequenceActor) && World == GetTickableGameObjectWorld() && SkipController.IsValid())
+    {
+        TGuardValue<const UMovieSceneSequencePlayer*> CompletingSkip(SkippedPlayer, Player);
+        if (bUseFinishBinding) Finished.Broadcast();
+        else Handoff.ExecuteIfBound();
+    }
+    if (RestoreInputOnSkip && !IsValid(SequenceActor) && World == GetTickableGameObjectWorld() && SkipController.IsValid())
     {
         PendingInputController = SkipController;
         bRestoreLegacyInput = bRestoreBlueprint;
         bRestoreMoveInput = bRestoreMove;
         bRestoreLookInput = bRestoreLook;
     }
+}
+
+void UReditusSequenceSkipSubsystem::StopAtChoice()
+{
+    bSeekingChoice = false;
+    bKeyHeld = bMouseHeld = bTriggerHeld = false;
+    bNeedTriggerRelease = LastTriggerValue > .2f;
+    HeldSeconds = 0;
+    CueFrames.Reset();
+    bShowingProgress = false;
+    NoticeSeconds = 0;
+    if (NoticeWidget) NoticeWidget->RemoveFromParent();
+    NoticeWidget = nullptr;
+    SetAutoAdvance(nullptr, false);
+}
+
+bool UReditusSequenceSkipSubsystem::StepToNextCue(APlayerController* Controller)
+{
+    // While dialogue owns the scene, its own UI can advance ordinary lines.
+    // Never inject a confirm key or dismiss a reply list here.
+    auto* Dialogue = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")));
+    if (IsValid(Dialogue) && Dialogue->IsInViewport() && Dialogue->IsVisible())
+    {
+        // The camp flashback has single-line title cards. Their advance is a
+        // Sequencer event, so waiting for a Continue button deadlocks seeking.
+        // Keep interactive scenes and any edited/branching dialogue on the
+        // ordinary dialogue path, even when the next reply is still delayed.
+        auto* Script = Cast<UDialogue>(ReditusQuestNPCReflection::ReadObject(Dialogue, TEXT("InDialogue")));
+        if (!SequencePlayer->IsPlaying() || !IsValid(Script) || Script->Data.Num() != 2
+            || HasUnansweredChoice(Controller) || !SequencePlayer->GetSequence()
+            || SequencePlayer->GetSequence()->GetName() != TEXT("LS_RC2_IntroMaster")) return true;
+        const auto& Card = Script->Data[1];
+        if (!Card.isPlayer || Card.Links.Num() || Card.Events.Num() || Card.PlayLevelSequence) return true;
+        UE_LOG(LogReditusSequenceSkip, Verbose, TEXT("Skipping narration %s"), *Script->GetName());
+        ClearDialogueObservation();
+        auto* World = Controller->GetWorld();
+        World->GetLatentActionManager().RemoveActionsForObject(Dialogue);
+        World->GetTimerManager().ClearAllTimersForObject(Dialogue);
+        DismissSequenceDialogue(Controller);
+        return true; // a removal callback may have changed the active sequence
+    }
+    if (SequencePlayer->IsPaused())
+    {
+        // Only resume a dialogue that was actually advanced. Other authored
+        // pauses (including delayed replies) keep ownership of playback.
+        return true;
+    }
+    const auto Current = SequencePlayer->GetCurrentTime().Time;
+    const auto End = SequencePlayer->GetEndTime().Time;
+    for (const auto Cue : CueFrames)
+    {
+        if (Cue <= Current || Cue >= End) continue;
+        // Evaluation can re-enter this subsystem, start a new scene, or pause
+        // for input. Re-read the player and the UI on the following tick.
+        // SetPlaybackPosition evaluates immediately, outside the engine's
+        // sequence tick. Finish the cue's deferred Pause/Play before a widget
+        // can close or another frame can step past its dialogue.
+        auto* Manager = UMovieSceneSequenceTickManager::Get(Controller);
+        SequencePlayer->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(Cue, EUpdatePositionMethod::Play));
+        Manager->RunLatentActions();
+        return true;
+    }
+    return false;
+}
+
+void UReditusSequenceSkipLibrary::PlayStorySequence(ALevelSequenceActor* SequenceActor, bool AllowSkip)
+{
+    auto* Player = IsValid(SequenceActor) ? SequenceActor->GetSequencePlayer() : nullptr;
+    if (!IsValid(Player)) return;
+    auto* Instance = UGameplayStatics::GetGameInstance(SequenceActor);
+    auto* System = Instance ? Instance->GetSubsystem<UReditusSequenceSkipSubsystem>() : nullptr;
+    if (System && !Player->IsPlaying() && !Player->IsPaused())
+        System->Configure(SequenceActor, AllowSkip, {}, true);
+    Player->Play();
 }
 
 bool UReditusSequenceSkipLibrary::ConfigureLevelSequenceSkipping(const UObject* WorldContextObject,
@@ -746,7 +970,7 @@ UMovieSceneSequencePlayer* UReditusSequenceSkipSubsystem::FindSequencePlayer(APl
             return Player;
     }
     if (UGameplayStatics::GetPlayerController(World, 0) != Controller) return nullptr;
-    return HasActiveSequence() ? SequencePlayer : OutpostDialoguePlayer(World);
+    return HasActiveSequence() ? SequencePlayer : nullptr;
 }
 
 void UReditusSequenceSkipSubsystem::ObserveDialogue(UUserWidget* Dialogue, bool PlaySequenceCue)
@@ -754,10 +978,30 @@ void UReditusSequenceSkipSubsystem::ObserveDialogue(UUserWidget* Dialogue, bool 
     if (!IsValid(Dialogue) || !Dialogue->IsInViewport() || !Dialogue->IsVisible()) return;
     auto* Controller = Dialogue->GetOwningPlayer();
     auto* Player = FindSequencePlayer(Controller);
-    if (!Player || !Player->IsPaused()) return;
+    if (!Player) return;
+    // The presentation owns the hint while dialogue is on screen, including
+    // moving shots. Retire a temporary hint without cancelling an active hold.
+    if (Player == SequencePlayer && bAllowSkip)
+    {
+        FooterDialogue = Dialogue;
+        NoticeSeconds = 0;
+        if (!bShowingProgress && NoticeWidget)
+        {
+            NoticeWidget->RemoveFromParent();
+            NoticeWidget = nullptr;
+        }
+    }
+    if (!Player->IsPaused() && !IsSeekingChoice()) return;
     auto* Current = Cast<UUserWidget>(ReditusQuestNPCReflection::ReadObject(Controller, TEXT("DialogueWidget")));
     if (Current != Dialogue && (IsValid(Current) && Current->IsInViewport())) return;
-    if (Current != Dialogue && Player != OutpostDialoguePlayer(Controller->GetWorld())) return;
+    if (Current != Dialogue)
+    {
+        if (!bUsePlayerFinish || Player != SequencePlayer) return;
+        // Legacy directors may replace a widget in the same update that
+        // its predecessor clears the controller's dialogue reference.
+        if (bSeekingChoice && ReditusQuestNPCReflection::WriteObject(Controller, TEXT("DialogueWidget"), Dialogue))
+            Dialogue->SetUserFocus(Controller);
+    }
 
     if (ObservedDialogue.Get() != Dialogue || DialogueSequence.Get() != Player)
     {
@@ -769,7 +1013,17 @@ void UReditusSequenceSkipSubsystem::ObserveDialogue(UUserWidget* Dialogue, bool 
         // calling the presentation again. Keep this binding beyond widget removal.
         ReditusQuestNPCReflection::BindDialogueRemoved(Dialogue, this, true);
     }
+    // ToNpcReply already played this cue when it hid the dialogue for the
+    // camera move. PauseSequence then reveals the SAME node for the player to
+    // read. Only supply the fallback for a player the Blueprint doesn't drive.
     bPlaySequenceCue = PlaySequenceCue;
+    if (PlaySequenceCue)
+    {
+        UObject* Battle = ReditusQuestNPCReflection::ReadObject(Controller, TEXT("battleController"));
+        if (ReditusQuestNPCReflection::ReadObject(Battle, TEXT("CurrentLevelSequence")) == Player &&
+            ReditusQuestNPCReflection::ReadObject(Battle, TEXT("Active Dialogue")) == Dialogue)
+            bPlaySequenceCue = false;
+    }
 }
 
 void UReditusSequenceSkipSubsystem::DialogueContinueRequested(UUserWidget* Dialogue)

@@ -5563,6 +5563,28 @@ void FTileMapEdModeToolkit::Init(
 			)
 		]
 
+	+ SVerticalBox::Slot().AutoHeight().Padding(24.f, 2.f, 8.f, 2.f)
+	[
+		SNew(SCheckBox)
+		.Visibility_Lambda([GetTileMapMode]()
+		{
+			const auto* Mode = GetTileMapMode();
+			return Mode && Mode->GetSlantMode() == ETileMapSlantMode::DiagonalEdge
+				? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		.IsChecked_Lambda([GetTileMapMode]()
+		{
+			const auto* Mode = GetTileMapMode();
+			return Mode && Mode->CutsExposedStack() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		})
+		.OnCheckStateChanged_Lambda([GetTileMapMode](ECheckBoxState State)
+		{
+			if (auto* Mode = GetTileMapMode()) Mode->SetCutExposedStack(State == ECheckBoxState::Checked);
+		})
+		.ToolTipText(LOCTEXT("CutStackHelp", "Cut matching blocks down to the first supported corner. Adjacent columns are preserved."))
+		[SNew(STextBlock).Text(LOCTEXT("CutStack", "Cut full exposed corner"))]
+	]
+
 	// FIXED STAIR MODE
 	+ SVerticalBox::Slot()
 		.AutoHeight()

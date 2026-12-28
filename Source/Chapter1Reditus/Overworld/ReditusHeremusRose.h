@@ -32,7 +32,7 @@ public:
     static void ApplyBoarScent(AActor* Item, UMaterialInterface* Coating);
 
     UFUNCTION(BlueprintCallable, Category="Heremus Rose", meta=(DefaultToSelf="Rose"))
-    static void RegisterNorthRose(AActor* Rose);
+    static void RegisterNorthRose(AActor* Rose, bool AllowSkipPicking = true, bool AllowSkipEncounter = true);
 
     UFUNCTION(BlueprintCallable, Category="Heremus Rose", meta=(DefaultToSelf="Rose"))
     static void PickNorthRose(AActor* Rose);
@@ -51,6 +51,8 @@ private:
     FDelegateHandle TickHandle;
     TWeakObjectPtr<ULevel> Oasis;
     TWeakObjectPtr<AActor> Plant;
+    bool bAllowSkipPicking = true;
+    bool bAllowSkipEncounter = true;
     TWeakObjectPtr<AActor> Battle;
     UPROPERTY(Transient) ULevelSequencePlayer* Scene = nullptr;
     UPROPERTY(Transient) UMaterialInterface* ScentMaterial = nullptr;

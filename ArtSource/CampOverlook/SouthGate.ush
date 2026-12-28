@@ -1,0 +1,35 @@
+// Only the field camera looks over the south wall. Keep the sill and the
+// opening readable while a character walks close to the inside of the stakes.
+float3 f = ResolvedView.ViewForward;
+float3 eyeLocal = Eye - Origin;
+// The exploration camera can look through the hoist and
+// unfinished foreground piers without hiding the edges of the landing.
+if (Origin.z>175.) {
+    float3 here=eyeLocal+800.*f;
+    float3 local=Location-Origin;
+    if (f.y<-.50 && f.z<-.47 && here.x>-360. && here.x<650. &&
+        here.y<120. && here.y>-680. && here.z>1180. && local.z>1130.) {
+        float3 r=local-here;
+        if (r.y>20. && dot(r,f)<-22. && r.z>-28.) {
+            float fade = smoothstep(36.,88.,length(r-dot(r,f)*f));
+            float dots = frac(dot(floor(Location/2.2),float3(.245,.563,.766)));
+            if (dots>=fade) return 0.;
+        }
+    }
+    return 1.;
+}
+if (Location.z < Origin.z + 4.) return 1.;
+// The low farewell cameras look through the gate from outside the camp.
+if (abs(eyeLocal.x)<650. && eyeLocal.y>180. && eyeLocal.y<540.
+    && f.y<-.80 && f.z>-.465 && f.z<-.27) return 0.;
+if (f.y<-.61 && f.z<=-.465 && f.z>-.79) {
+    float3 focus = Eye + 800.*f;
+    float3 offset = Location-focus;
+    if (offset.y>15.) {
+        float2 projected = float2(offset.x,offset.z*f.y-offset.y*f.z);
+        float fade = smoothstep(34.,94.,length(projected*float2(1.05,.82)));
+        float dots = frac(dot(floor(Location/2.2),float3(.245,.563,.766)));
+        if (dots>=fade) return 0.;
+    }
+}
+return 1.;

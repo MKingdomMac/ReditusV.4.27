@@ -43,6 +43,9 @@ class REDITUSQUESTNPC_API UReditusDialoguePresentationWidget : public UUserWidge
     GENERATED_BODY()
 public:
     static bool Install(UDialogueUserWidget* DialogueWidget);
+    // A local, skippable cutaway may delay the existing Continue action.
+    DECLARE_MULTICAST_DELEGATE_TwoParams(FBeforeAdvance,UDialogueUserWidget*,float&);
+    static FBeforeAdvance& OnBeforeLineAdvance();
 
     bool CanRouteInput() const;
     bool RouteKeyDown(const FKey& Key, bool Repeat);
@@ -77,6 +80,15 @@ private:
     void UpdateHeld();
     void RestoreSourceFocus();
     void ContinueDialogue(bool Manual = false);
+    void SendContinue(bool Manual);
+    float Interlude=0.f, SavedAlpha=1.f;
+    bool PendingManual=false;
+    TWeakObjectPtr<UObject> LastDialogue;
+    int32 DelayNode = INDEX_NONE;
+    float DelayRemaining = 0.f;
+    bool bTimedLine = false;
+    void UpdateAdvanceDelay(float DeltaTime);
+    bool WaitingForLine() const;
     bool CallReply(int32 Index);
     bool InputAllowed() const;
     ReditusDialoguePresentationPolicy::Snapshot ReadSnapshot() const;
@@ -101,8 +113,12 @@ private:
     UPROPERTY(Transient) UScrollBox* LogScroll = nullptr;
     UPROPERTY(Transient) UVerticalBox* LogRows = nullptr;
     UPROPERTY(Transient) UButton* AdvanceButton = nullptr;
+    UPROPERTY(Transient) UWidget* AdvanceFrame = nullptr;
+    UPROPERTY(Transient) UWidget* AutoFrame = nullptr;
+    UPROPERTY(Transient) UWidget* LogFrame = nullptr;
     UPROPERTY(Transient) UButton* AutoButton = nullptr;
     UPROPERTY(Transient) UButton* LogButton = nullptr;
+    UPROPERTY(Transient) UWidget* SkipFrame = nullptr;
     UPROPERTY(Transient) UButton* SkipButton = nullptr;
     UPROPERTY(Transient) UTextBlock* AutoLabel = nullptr;
     UPROPERTY(Transient) UTextBlock* AdvanceLabel = nullptr;

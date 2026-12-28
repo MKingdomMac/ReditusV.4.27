@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "ReditusDialoguePresentationPolicy.h"
 #include <cassert>
 
@@ -121,5 +122,30 @@ int main()
     assert(Controls::ReadingSeconds(0)>=1.0);
     assert(Controls::ReadingSeconds(40000)<=4.0);
     assert(Controls::ReadingSeconds(120)>Controls::ReadingSeconds(20));
+    // Scene skip can advance dialogue before and between decisions, but
+    // must never activate any reply, including a single available reply.
+    Controls Scene;
+    auto Page = Ready();
+    Page.ContinueReady = false;
+    assert(!Scene.Tick(.01, Page, true));
+    Page.ContinueReady = true;
+    assert(Scene.Tick(.01, Page, true));
+    assert(!Scene.Tick(.01, Page, true));
+    for (int Count : {3, 2, 1})
+    {
+        Page.Line++;
+        Page.Choices = Count;
+        for (int Step=0; Step<20; ++Step) assert(!Scene.Tick(.1, Page, true));
+        Page.Choices = 0;
+        Page.Line++;
+        assert(!Scene.Tick(.1, Page));
+        assert(Scene.Tick(.01, Page, true));
+    }
+    Page.Line++;
+    Page.Blocked = true;
+    assert(!Scene.Tick(.01, Page, true));
+    Page.Blocked = false;
+    Scene.Log = true;
+    assert(!Scene.Tick(.01, Page, true));
     return 0;
 }

@@ -1,0 +1,7 @@
+// Local centimetres. Mask the pins and posts. Crest travels along the line.
+float x=LocalPos.x;
+float drop=154.-32.*sin(3.141593*(x+163.)/326.)-LocalPos.z;
+float free=saturate((drop-7.)/57.)*(1.-smoothstep(148.,154.,abs(x)));
+float gust=Clock*1.72-Location.x*.014+Location.y*.003;
+float wave=sin(gust)+.32*sin(gust*1.91-drop*.044)+.16*sin(Clock*4.7+x*.12);
+return float3(free*3.*wave,free*(6.+9.*wave),free*free*(2.2+2.8*wave));

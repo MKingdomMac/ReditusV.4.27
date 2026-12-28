@@ -115,6 +115,7 @@ namespace
             {E::CriticalUp, 15, TEXT("CRITICAL UP")},
             {E::Counter, 16, TEXT("COUNTER")},
             {E::AmpBlock, 22, TEXT("AMP BLOCK")},
+            {E::Slow, ReditusHUDSkin::SlowGlyph, TEXT("SLOW")},
         };
         for (const FEnemyEffectArtwork& Entry : Artwork)
         {
@@ -485,7 +486,7 @@ void UReditusBattleHUDWidget::InitializeSkin()
         ResolvedStaminaBrush=BuildBrush(ReditusHUDSkin::StaminaFigure(),FMargin(0.f));
     ResolvedStaminaBrush.DrawAs=ESlateBrushDrawType::Image;
     ResolvedStaminaBrush.ImageSize=FVector2D(24.f,24.f);
-    for (int32 Kind=0; Kind<23; ++Kind)
+    for (int32 Kind=0; Kind<ReditusHUDSkin::BadgeGlyphCount; ++Kind)
     {
         FSlateBrush Glyph=BuildBrush(ReditusHUDSkin::EnemyBadgeGlyph(Kind),FMargin(0.f));
         Glyph.DrawAs=ESlateBrushDrawType::Image;

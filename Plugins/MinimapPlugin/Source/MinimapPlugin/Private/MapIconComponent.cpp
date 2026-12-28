@@ -3,7 +3,82 @@
 #include "MapIconComponent.h"
 #include "MinimapPluginPrivatePCH.h"
 #include "MapTrackerComponent.h"
+#include "MapQuestMarkerPolicy.h"
+#include "Engine/DataTable.h"
+#include "Engine/Texture2D.h"
+#include "UObject/UnrealType.h"
 #include "MapFunctionLibrary.h"
+
+namespace
+{
+	bool HasStock(const AActor* Owner, FName Property)
+	{
+		const auto* Array = FindFProperty<FArrayProperty>(Owner->GetClass(), Property);
+		const auto* Row = Array ? CastField<FStructProperty>(Array->Inner) : nullptr;
+		if (!Row || Row->Struct != FDataTableRowHandle::StaticStruct()) return false;
+		// A shop can have empty slots with a table but no row selected.
+		FScriptArrayHelper Rows(Array, Array->ContainerPtrToValuePtr<void>(Owner));
+		for (int32 I = 0; I < Rows.Num(); ++I)
+		{
+			const auto* Handle = reinterpret_cast<const FDataTableRowHandle*>(Rows.GetRawPtr(I));
+			if (Handle->DataTable && !Handle->RowName.IsNone()) return true;
+		}
+		return false;
+	}
+
+	UTexture2D* ShopGlyph(EMapShopType Type)
+	{
+		using namespace MapQuestMarkerPolicy;
+		Service Shape;
+		FColor Fill;
+		switch (Type)
+		{
+		case EMapShopType::Weapons: Shape = Service::Sword;  Fill = FColor(255, 221, 121); break;
+		case EMapShopType::Armor:   Shape = Service::Shield; Fill = FColor(151, 225, 255); break;
+		case EMapShopType::Items:   Shape = Service::Potion; Fill = FColor(139, 241, 170); break;
+		case EMapShopType::Forge:   Shape = Service::Anvil;  Fill = FColor(255, 168, 91); break;
+		default: return nullptr;
+		}
+		// Components keep the texture alive only while the level uses it.
+		static TWeakObjectPtr<UTexture2D> Cache[4];
+		auto& Cached = Cache[unsigned(Shape)];
+		if (auto* Loaded = Cached.Get()) return Loaded;
+		auto* Texture = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
+		if (!Texture || !Texture->PlatformData || !Texture->PlatformData->Mips.Num()) return nullptr;
+		const auto Pixels = ServiceRaster(Shape);
+		auto& Mip = Texture->PlatformData->Mips[0];
+		auto* Colors = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+		for (int32 I = 0; I < Width * Height; ++I)
+			Colors[I] = Pixels[I] == 2 ? Fill : Pixels[I] == 1 ? FColor(12,16,24) : FColor::Transparent;
+		Mip.BulkData.Unlock();
+		Texture->SRGB = true;
+		Texture->Filter = TF_Nearest;
+		Texture->UpdateResource();
+		Cached = Texture;
+		return Texture;
+	}
+}
+
+EMapShopType UMapIconComponent::ResolveShopType() const
+{
+	if (ShopType != EMapShopType::Automatic) return ShopType;
+	const AActor* Owner = GetOwner();
+	if (!IsValid(Owner)) return EMapShopType::Custom;
+	static const FName Shop(TEXT("BP_ShopBase_C")), Forge(TEXT("BP_ForgeBase_C"));
+	for (auto* Class = Owner->GetClass(); Class; Class = Class->GetSuperClass())
+	{
+		if (Class->GetFName() == Forge) return EMapShopType::Forge;
+		if (Class->GetFName() != Shop) continue;
+		const bool Weapons = HasStock(Owner, TEXT("weaponsInShop"));
+		const bool Armor = HasStock(Owner, TEXT("armorsInShop")) || HasStock(Owner, TEXT("helmsInShop")) ||
+			HasStock(Owner, TEXT("bootsInShop")) || HasStock(Owner, TEXT("AccessoriesInShop"));
+		if (Weapons != Armor && !HasStock(Owner, TEXT("usableItemsInShop")) &&
+			!HasStock(Owner, TEXT("craftItemsInShop")) && !HasStock(Owner, TEXT("RecipeItemsInShop")))
+			return Weapons ? EMapShopType::Weapons : EMapShopType::Armor;
+		return EMapShopType::Items;
+	}
+	return EMapShopType::Custom;
+}
 
 UMapIconComponent::UMapIconComponent()
 {
@@ -64,6 +139,11 @@ void UMapIconComponent::BeginPlay()
 		SetComponentTickEnabled(false);
 		return;
 	}
+
+	// Select the glyph before any minimap subscribes. The authored Icon Texture
+	// stays intact in the editor and is used directly in Custom mode.
+	if (auto* Glyph = ShopGlyph(ResolveShopType()))
+		IconTexture = Glyph;
 
 	// Register self to tracker
 	UMapTrackerComponent* Tracker = UMapFunctionLibrary::GetMapTracker(this);

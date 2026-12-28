@@ -1,4 +1,5 @@
 #include "ReditusOverworldEncounterComponent.h"
+#include "ReditusDialoguePatrol.h"
 #include "../Presentation/ReditusAmpPresentationComponent.h"
 #include "AIController.h"
 #include "Camera/PlayerCameraManager.h"
@@ -81,6 +82,7 @@ void UReditusOverworldEncounterComponent::BeginPlay()
 {
     Super::BeginPlay();
     if (!GetOwner() || !GetWorld() || !GetWorld()->IsGameWorld()) return;
+    if (auto* Patrol=GetWorld()->GetSubsystem<UReditusDialoguePatrol>()) Patrol->RegisterEnemy(Cast<APawn>(GetOwner()));
     LevelText=NewObject<UTextRenderComponent>(GetOwner(),TEXT("ReditusEnemyLevel"),RF_Transient);
     LevelText->SetupAttachment(GetOwner()->GetRootComponent());
     LevelText->SetHorizontalAlignment(EHTA_Center);
@@ -192,6 +194,8 @@ void UReditusOverworldEncounterComponent::ReleaseSight()
 void UReditusOverworldEncounterComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     ReleaseSight();
+    if (auto* World=GetWorld())
+        if (auto* Patrol=World->GetSubsystem<UReditusDialoguePatrol>()) Patrol->UnregisterEnemy(Cast<APawn>(GetOwner()));
     Super::EndPlay(Reason);
 }
 
@@ -272,6 +276,7 @@ bool UReditusOverworldEncounterComponent::IsRearAmbush(AActor* Player) const
 bool UReditusOverworldEncounterComponent::CanStartEncounter(AActor* Player) const
 {
     auto* Controller=UGameplayStatics::GetPlayerController(this,0);
+    if (UReditusDialoguePatrol::IsHeld(GetWorld())) return false;
     if (!Controller || Controller->GetPawn()!=Player || ReadEncounterFlag(Controller,TEXT("isInputBlocked")) || ReadEncounterFlag(GetOwner(),TEXT("isStartingBattle"))) return false;
     const auto* State=FindFProperty<FByteProperty>(Controller->GetClass(),TEXT("gameState"));
     // E_GameState's authored Explore entry is NewEnumerator0 (do not rely on its display text).
@@ -299,7 +304,7 @@ void UReditusOverworldEncounterComponent::TickComponent(float DeltaTime,ELevelTi
     Super::TickComponent(DeltaTime,TickType,Function);
     if (!IsValid(GetOwner()) || !GetWorld() || !GetWorld()->IsGameWorld()) return;
     UpdateLevelLabel();
-    if (bGuidedApproach) return;
+    if (bGuidedApproach || UReditusDialoguePatrol::IsHeld(GetWorld())) return;
     const FVector Velocity=GetOwner()->GetVelocity();
     if (Velocity.SizeSquared2D()>25.f) LastMovingFacing=Velocity.GetSafeNormal2D();
     auto* Player=UGameplayStatics::GetPlayerPawn(this,0);

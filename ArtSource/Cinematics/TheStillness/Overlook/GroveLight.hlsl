@@ -1,0 +1,14 @@
+float3 p=Loc-float3(9500.,-3200.,1500.);
+float h=saturate((-p.y-95.)/3650.);
+float farFog=saturate((max(0.,-p.y-93.)*.00076));
+float beam=exp(-pow(abs(p.x-p.z*.92-36.)/(280.+h*140.),2.0));
+float sun=saturate(beam+.16*sin(p.x*.029-p.z*.033));
+float3 c=Pigment.rgb*Tint.rgb;
+float3 fill=lerp(float3(.39,.51,.59),float3(.84,.87,.65),sun);
+if(p.y>15)fill*=1.-.41*smoothstep(10.,310.,p.y);
+float patch=.57+.41*sin(.021*(p.x-p.z)+.018*p.y);
+float dapple=patch*exp(-pow(abs(p.x+.49*p.y-26.)/243.,2.)-pow(abs(p.y)/124.,2.));
+fill+=float3(1.,.84,.36)*dapple*.91;
+float3 haze=lerp(float3(.3,.43,.42),float3(.94,.86,.56),.2+sun*.78);
+float edge=saturate(.51+(.4*sun)+max(0.,-p.z-150.)*.0008);
+return lerp(c*fill,c*.84+haze*.048*sun,farFog*.51)*(1.-h*.62)+haze*(h*.38+farFog*.076)*edge;

@@ -170,6 +170,7 @@ void UReditusQuestJournalBinding::Refresh()
     ReadBlueprintQuests(Player, Page, Visible);
     for (const auto& Row : Manager->GetStartedQuests())
     {
+        if (Manager->IsCampSupply(Row)) continue;
         FReditusQuestDefinition Definition;
         FReditusQuestSnapshot Snapshot;
         TArray<FReditusQuestObjectiveStatus> Tasks;
@@ -263,7 +264,12 @@ void UReditusQuestJournalBinding::Select(int32 Index)
             if (Authored.ChoiceID == Choice.ChoiceID) for (const auto& Option : Authored.Options)
                 if (Option.OptionID == Choice.OptionID)
                     Description = AppendLine(Description, FText::Format(NSLOCTEXT("ReditusQuests", "RecordedQuestChoice", "{0}: {1}"), Authored.Description, Option.Label));
-    if (Snapshot.State == EReditusQuestState::ReadyToDeliver) Description = AppendLine(Description, NSLOCTEXT("ReditusQuests", "ReadyToTurnIn", "Ready to turn in."));
+    if (Snapshot.State == EReditusQuestState::ReadyToDeliver)
+    {
+        const FText Instructions = Definition.GetReturnInstructions(Snapshot.StageID);
+        Description = AppendLine(Description, Instructions.IsEmpty()
+            ? NSLOCTEXT("ReditusQuests", "ReadyToTurnIn", "Ready to turn in.") : Instructions);
+    }
     if (Snapshot.State == EReditusQuestState::Completed) Description = AppendLine(Description, NSLOCTEXT("ReditusQuests", "QuestCompletedDetail", "Completed."));
     if (Snapshot.State == EReditusQuestState::Failed) Description = AppendLine(Description, NSLOCTEXT("ReditusQuests", "QuestTimeExpired", "Time expired."));
     const FText Rewards = Manager->GetQuestRewardSummary(Entry.QuestRow);
@@ -306,19 +312,21 @@ TSharedRef<SWidget> UReditusQuestNotificationsWidget::RebuildWidget()
 }
 void UReditusQuestNotificationsWidget::Enqueue(const FReditusQuestNotification& Notice)
 {
-    const bool Terminal = Notice.Kind == EReditusQuestNoticeKind::Completed || Notice.Kind == EReditusQuestNoticeKind::Failed;
-    if (Terminal)
+    using K = EReditusQuestNoticeKind;
+    // A turn-in can complete in the same frame, or an item can be spent before delivery.
+    const auto Superseded = [&](const FReditusQuestNotification& Existing)
     {
-        // An immediate hand-in must not hide its reward behind stale progress.
-        Queue.RemoveAll([&](const FReditusQuestNotification& Existing)
-        { return Existing.Quest == Notice.Quest && (Existing.Kind == EReditusQuestNoticeKind::Added || Existing.Kind == EReditusQuestNoticeKind::Updated); });
-        if (bShowing && CurrentNotice.Quest == Notice.Quest
-            && (CurrentNotice.Kind == EReditusQuestNoticeKind::Added || CurrentNotice.Kind == EReditusQuestNoticeKind::Updated))
-        {
-            bShowing = false; Queue.Insert(Notice, 0);
-            if (Card) ShowNext();
-            return;
-        }
+        if (!(Existing.Quest == Notice.Quest)) return false;
+        if (Existing.Kind == K::ReadyToTurnIn) return true;
+        return (Notice.Kind == K::ReadyToTurnIn || Notice.Kind == K::Completed || Notice.Kind == K::Failed)
+            && (Existing.Kind == K::Added || Existing.Kind == K::Updated);
+    };
+    Queue.RemoveAll(Superseded);
+    if (bShowing && Superseded(CurrentNotice))
+    {
+        bShowing = false; Queue.Insert(Notice, 0);
+        if (Card) ShowNext();
+        return;
     }
     // Coalesce bursts of progress for the same quest; retain other quests' notices.
     if (Notice.Kind == EReditusQuestNoticeKind::Updated)
@@ -333,6 +341,7 @@ void UReditusQuestNotificationsWidget::ShowNext()
     if (!Card || Queue.Num() == 0) return;
     const auto Notice = Queue[0]; Queue.RemoveAt(0); CurrentNotice = Notice; bShowing = true; Age = 0;
     const FText TextValue = Notice.Kind == EReditusQuestNoticeKind::Added ? NSLOCTEXT("ReditusQuests", "NoticeAdded", "QUEST ADDED")
+        : Notice.Kind == EReditusQuestNoticeKind::ReadyToTurnIn ? NSLOCTEXT("ReditusQuests", "NoticeReadyToTurnIn", "READY TO TURN IN")
         : Notice.Kind == EReditusQuestNoticeKind::Completed ? NSLOCTEXT("ReditusQuests", "NoticeCompleted", "QUEST COMPLETED")
         : Notice.Kind == EReditusQuestNoticeKind::Failed ? NSLOCTEXT("ReditusQuests", "NoticeFailed", "QUEST FAILED") : NSLOCTEXT("ReditusQuests", "NoticeUpdated", "QUEST UPDATED");
     Heading->SetText(TextValue); Title->SetText(Notice.Title); Detail->SetText(Notice.Detail);

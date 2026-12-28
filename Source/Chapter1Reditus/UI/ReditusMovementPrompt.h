@@ -203,6 +203,7 @@ private:
     void WatchCampDeparture(UWorld* World);
     UFUNCTION() void OnDepartureStandInRemoved(AActor* StandIn);
     bool bCheckCampDeparture=false;
+    TSharedPtr<struct FRediitRoomView> CampRoomView;
     enum class ETravelCheck : uint8 { Done, Restore, Approach, Inside };
     ETravelCheck TravelCheck=ETravelCheck::Done;
     void EndFieldLesson();

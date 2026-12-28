@@ -24,12 +24,15 @@ for marker, path in [
 ]:
     catalog = catalog.replace(marker, without_includes(path))
 source = (runtime / 'Private/ReditusQuestSubsystem.cpp').read_text()
+routing = (runtime / 'Private/ReditusQuestItemRouting.h').read_text()
+amount_policy = routing[routing.index('inline bool IsValidAmount('):routing.index('inline bool NormalizeItems(')]
+catalog = catalog.replace('// ACTUAL_AMOUNT_POLICY', amount_policy)
 key = 'FString UReditusQuestSubsystem::Key(' + source.split('FString UReditusQuestSubsystem::Key(', 1)[1].split('\nUReditusQuestSubsystem*', 1)[0]
 catalog = catalog.replace('// ACTUAL_QUEST_KEY', key)
 # Compile the subsystem helpers alongside the actual definition compiler, as a unity build can do.
 string_helpers = '\n'.join(line for line in source.splitlines()
                            if line.startswith(('    std::string Narrow(', '    std::string Identifier(')))
-item_helpers = '    bool ValidItemRow(' + source.split('    bool ValidItemRow(', 1)[1].split('    bool SameItems(', 1)[0]
+item_helpers = '    bool ValidItems(' + source.split('    bool ValidItems(', 1)[1].split('    bool SameItems(', 1)[0]
 catalog = catalog.replace('// ACTUAL_SUBSYSTEM_HELPERS', 'namespace\n{\n' + string_helpers + '\n' + item_helpers + '}\n')
 
 compat = (tests / 'quest_editor_ue427_compat_test.cpp').read_text()

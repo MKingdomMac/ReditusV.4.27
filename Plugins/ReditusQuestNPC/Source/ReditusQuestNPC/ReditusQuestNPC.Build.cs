@@ -8,6 +8,6 @@ public class ReditusQuestNPC : ModuleRules
         PublicDependencyModuleNames.AddRange(new string[] {
             "Core", "CoreUObject", "Engine", "UMG", "Paper2D", "DialoguePlugin", "MinimapPlugin", "LevelSequence"
         });
-        PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore", "InputCore", "MovieScene" });
+        PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore", "InputCore", "MovieScene", "MovieSceneTracks" });
     }
 }

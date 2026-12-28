@@ -1,0 +1,12 @@
+// The camp remains visible in silhouette underneath Airloft's idle introduction.
+// This runs after tone mapping and before UMG draws the narration and prompt.
+float3 rgb=Scene.rgb;
+float marked=1.0-step(0.5,abs(Stencil.r-227.0));
+float visible=1.0-step(5.0,abs(Depth.r-RoomDepth.r));
+float2 p=(GetViewportUV(Parameters)-float2(.48,.51))*float2(1.77778,1.0);
+// On lower quality profiles without stencil use the focal plane of the two-frame cut.
+float focal=(1.-step(7.,abs(Depth.r-1028.5)))*(1.-smoothstep(.19,.24,length(p)));
+float keep=max(visible*marked,focal);
+float luminance=dot(rgb,float3(.299,.587,.114));
+float3 backdrop=lerp(rgb,luminance.xxx,.42)*float3(.087,.091,.14);
+return lerp(backdrop,rgb,keep);

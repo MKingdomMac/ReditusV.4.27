@@ -155,6 +155,8 @@ public:
 
 	/* Called when sequencer overrides the animations that the AnimInstance is showing. */
 	void PrepareForMovieSequence();
+	/** A movie track currently supplies the renderer instead of the animation graph. */
+	bool IsDrivenBySequencer() const { return bSequencerOverride; }
 
 	/* Called after sequencer finished playing and thus, should return to normal execution path for the animations. */
 	void RestorePreMovieSequenceState();

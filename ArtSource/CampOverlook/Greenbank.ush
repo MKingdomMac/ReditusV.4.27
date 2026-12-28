@@ -1,0 +1,28 @@
+// Pixel-scale moss, dry edges and patches of light on the bank beyond the fence.
+// UV1 contains projected canopy and contact shadows. UE flips the second UV component.
+float2 p=floor(Location.xy/3.3)*3.3;
+float2 v=p/163.;
+float body=0.,weight=.54;
+[unroll] for(int octave=0;octave<5;octave++) {
+    float2 b=floor(v);
+    float2 t=frac(v);
+    t=t*t*(3.-2.*t);
+    float4 lattice=b.x+257.*b.y+float4(0.,1.,257.,258.);
+    float4 r=frac(sin(lattice)*7523.71);
+    body+=weight*lerp(lerp(r.x,r.y,t.x),lerp(r.z,r.w,t.x),t.y);
+    weight*=.54;
+    v=float2(1.72*v.x+1.02*v.y,1.72*v.y-1.02*v.x)+float2(3.4,1.9);
+}
+float grain=frac(521.68*sin(dot(p,float2(.43,.35))));
+float s=saturate(body+.125*(grain-.5));
+float3 lichen=lerp(float3(.084,.113,.049),float3(.355,.323,.083),smoothstep(.31,.77,s));
+float3 ochre=lerp(float3(.137,.081,.044),float3(.55,.313,.123),s);
+float edge=smoothstep(2411.,2580.,-p.y+137.*(s-.5));
+float3 turf=lerp(ochre,lichen,edge);
+float sunlight=.8+.36*dot(Normal,float3(-.6,.35,.68));
+float cover=smoothstep(.03,.94,RG.x+.61*(.47-s));
+turf*=sunlight*lerp(1.,.32,cover)*(1.-.66*saturate(1.-RG.y));
+turf*=.78+.43*grain;
+turf+=float3(.13,.105,.067)*step(.923,grain)*smoothstep(.52,.76,s)*(1.-cover);
+float3 haze=float3(.139,.172,.132);
+return lerp(turf,haze,.55*smoothstep(3370.,6550.,-p.y));

@@ -7,6 +7,9 @@
 
 #define TEXT(Value) Value
 using TCHAR = char;
+using int32 = int;
+constexpr int32 INDEX_NONE = -1;
+#define NSLOCTEXT(Namespace, Id, Text) FText{Text}
 
 struct FKey
 {
@@ -16,13 +19,14 @@ struct FKey
 };
 namespace EKeys
 {
-    const FKey Enter{1}, F6{2}, F7{3}, LeftShift{4}, RightShift{5}, Escape{6}, Up{7}, Down{8};
+    const FKey Enter{1}, F6{2}, F7{3}, LeftShift{4}, RightShift{5}, Escape{6}, Up{7}, Down{8}, PageUp{9}, PageDown{10};
     const FKey Gamepad_FaceButton_Top{100}, Gamepad_FaceButton_Left{101}, Gamepad_RightTrigger{102};
     const FKey Gamepad_FaceButton_Right{103}, Gamepad_DPad_Up{104}, Gamepad_DPad_Down{105};
-    const FKey Gamepad_RightTriggerAxis{106}, Gamepad_LeftY{107};
+    const FKey Gamepad_RightTriggerAxis{106}, Gamepad_LeftY{107}, Gamepad_RightY{108};
 }
 struct FMath
 {
+    static float Clamp(float V, float Low, float High) { return V < Low ? Low : V > High ? High : V; }
     static float Abs(float Value) { return std::abs(Value); }
     static float Max(float Left, float Right) { return Left > Right ? Left : Right; }
 };
@@ -57,7 +61,7 @@ struct FSlateColor
     FLinearColor Value;
     explicit FSlateColor(FLinearColor Color) : Value(Color) {}
 };
-enum class ESlateVisibility { Visible, Collapsed };
+enum class ESlateVisibility { Visible, Collapsed, Hidden, HitTestInvisible, SelfHitTestInvisible };
 struct UObject {};
 template<class T> bool IsValid(T* Object) { return Object != nullptr; }
 struct PlayerController;
@@ -78,7 +82,28 @@ struct UUserWidget : UWidget
     bool HasUserFocusedDescendants(PlayerController*) const;
     void SetUserFocus(PlayerController*);
 };
-struct UDialogueUserWidget : UUserWidget {};
+struct FTestNode { int id = 0; float AdvanceDelay = 0; };
+struct UDialogueUserWidget : UUserWidget
+{
+    FTestNode Current;
+    UObject* Asset = nullptr;
+    bool Unable = false;
+};
+struct FVector2D { FVector2D(float = 0, float = 0) {} };
+enum class ESlateBrushDrawType { Image };
+struct FSlateBrush
+{
+    FVector2D ImageSize;
+    ESlateBrushDrawType DrawAs{};
+    UObject* Resource = nullptr;
+    void SetResourceObject(UObject* Value) { Resource = Value; }
+    UObject* GetResourceObject() const { return Resource; }
+};
+struct UImage : UWidget
+{
+    FSlateBrush Brush;
+    void SetBrush(FSlateBrush Value) { Brush = Value; }
+};
 struct WeakDialogue
 {
     UDialogueUserWidget* Value = nullptr;
@@ -98,6 +123,9 @@ struct UTextBlock : UWidget
 };
 struct Scroll
 {
+    struct Geometry { float Y = 50; Geometry GetLocalSize() const { return *this; } };
+    Geometry GetCachedGeometry() const { return {}; }
+    float GetScrollOffsetOfEnd() const { return 100; }
     float Offset = 0;
     float GetScrollOffset() const { return Offset; }
     void SetScrollOffset(float Value) { Offset = Value; }
@@ -132,14 +160,23 @@ struct FSlateApplication
 bool FSlateApplication::Active = true;
 namespace ReditusQuestNPCReflection
 {
+    UObject* ReadObject(UDialogueUserWidget* W, const char*) { return W->Asset; }
     UObject* ReadObject(PlayerController* Player, const char*) { return Player->DialogueWidget; }
 }
 namespace ReditusDialogueUI
 {
+    const FTestNode* Node(UDialogueUserWidget* W, const char*) { return W ? &W->Current : nullptr; }
+    bool ReadBool(UDialogueUserWidget* W, const char*, bool& Value) { Value = W->Unable; return true; }
     bool ConfirmKey(FKey Key) { return Key == EKeys::Enter; }
     bool Shown(const UWidget* Widget) { return Widget && Widget->Visibility == ESlateVisibility::Visible; }
     struct SkipSystem
     {
+        bool Gamepad = false, SeekingChoice = false;
+        bool IsSeekingChoice() const { return SeekingChoice; }
+        bool CanSkipActiveSequence() const { return Active; }
+        void ObserveInputDevice(bool Value) { Gamepad = Value; }
+        bool IsUsingGamepad() const { return Gamepad; }
+        UObject* GetSkipGlyph() const { return nullptr; }
         bool Active = false;
         bool Auto = false;
         int Notices = 0, KeyRequests = 0, AnalogRequests = 0;
@@ -175,8 +212,26 @@ struct UReditusDialoguePresentationWidget : UUserWidget
     UTextBlock* StatusLabel = &StatusText;
     UWidget *SequenceControls = &SequenceWidget, *LogLayer = &LogWidget;
     Scroll* LogScroll = &LogScroller;
+    Scroll* DialogueBodyScroll = nullptr;
+    UWidget AdvanceArea, SkipArea, Keycap;
+    UWidget *AdvanceFrame = &AdvanceArea, *AutoFrame = nullptr, *LogFrame = nullptr;
+    UWidget *SkipFrame = &SkipArea, *SkipKeycap = &Keycap;
+    UImage Glyph, *SkipGlyph = &Glyph;
+    UTextBlock KeyText, *SkipKey = &KeyText;
+    struct LastAsset
+    {
+        UObject* Value = nullptr;
+        UObject* Get() const { return Value; }
+        void operator=(UObject* Current) { Value = Current; }
+    } LastDialogue;
+    int DelayNode = INDEX_NONE;
+    float DelayRemaining = 0;
+    bool bTimedLine = false;
+    void UpdateAdvanceDelay(float DeltaTime);
+    bool WaitingForLine() const;
     UReditusDialoguePresentationWidget()
     {
+        SkipText.Text = "Hold skip";
         Owner = &ControllerInstance;
         Parent = &DialogueInstance;
         bIsFocusable = true;
@@ -185,8 +240,8 @@ struct UReditusDialoguePresentationWidget : UUserWidget
         ControllerInstance.FocusedWidget = this;
     }
     bool CanRouteInput() const;
-    bool InputAllowed() const { return CanRouteInput() && !State.Blocked; }
-    Snapshot ReadSnapshot() const { auto Value = State; Value.Active = CanRouteInput(); return Value; }
+    bool InputAllowed() const { return CanRouteInput() && !State.Blocked && !WaitingForLine(); }
+    Snapshot ReadSnapshot() const { auto Value = State; Value.Active = CanRouteInput(); Value.Blocked |= WaitingForLine(); return Value; }
     PlayerController* GetOwningPlayer() { return &ControllerInstance; }
     void RestoreSourceFocus();
     void ToggleAuto();
@@ -226,7 +281,7 @@ int main()
     UI.RestoreSourceFocus();
     assert(UI.CanRouteInput() && UI.ControllerInstance.FocusedWidget == &UI);
     UI.RefreshControls();
-    assert(UI.AdvanceText.Text == "ENTER  Advance" && UI.SkipText.Text == "SHIFT  Hold skip");
+    assert(UI.AdvanceText.Text == "ENTER  Advance" && UI.KeyText.Text == "Shift" && UI.SkipText.Text == "Hold skip");
     assert(UI.AutoText.Text == "F6  Auto Off" && UI.LogText.Text == "F7  Log");
 
     // A stale controller display must correct itself even while the briefing owns focus.
@@ -238,6 +293,8 @@ int main()
     assert(!UI.RouteAnalog(EKeys::Gamepad_LeftY, .01f));
     assert(!UI.UsingGamepad);
     assert(!UI.RouteAnalog(EKeys::Gamepad_LeftY, .8f));
+    // The input subsystem supplies the device used by the footer even without focus.
+    ReditusDialogueUI::ConfiguredScene.ObserveInputDevice(true);
     UI.RefreshControls();
     assert(UI.UsingGamepad && UI.AdvanceText.Text == "A  Advance");
     UI.RouteKeyDown(EKeys::Enter, false);
@@ -251,13 +308,15 @@ int main()
     assert(UI.RouteKeyDown(EKeys::LeftShift, false) && !UI.KeyHeld);
     assert(ReditusDialogueUI::ConfiguredScene.Notices == NoticesBefore + 1);
     assert(UI.RouteKeyUp(EKeys::LeftShift) && !UI.KeyHeld);
+    ReditusDialogueUI::ConfiguredScene.ObserveInputDevice(true);
     UI.RouteAnalog(EKeys::Gamepad_RightTriggerAxis, .8f);
     UI.RefreshControls();
-    assert(!UI.TriggerHeld && UI.UsingGamepad && UI.SkipText.Text == "RT  Hold skip");
+    assert(!UI.TriggerHeld && UI.UsingGamepad && UI.KeyText.Text == "RT" && UI.SkipArea.Visibility == ESlateVisibility::Collapsed);
     UI.RouteAnalog(EKeys::Gamepad_RightTriggerAxis, 0);
     assert(!UI.TriggerHeld);
     UI.RouteKeyDown(EKeys::Enter, false);
 
+    ReditusDialogueUI::ConfiguredScene.Active = true;
     // Bright, readable waiting captions must retain the original input gates.
     UI.State.Blocked = true;
     UI.RefreshControls();
@@ -276,7 +335,8 @@ int main()
 
     UI.State.Choices = 2;
     UI.RefreshControls();
-    assert(!UI.AdvanceFace.Enabled && UI.Skip.Enabled && UI.Log.Enabled);
+    assert(!UI.AdvanceFace.Enabled && !UI.Skip.Enabled && UI.Log.Enabled);
+    assert(UI.SkipArea.Visibility == ESlateVisibility::Collapsed);
     UI.Playback.SetHeld(true);
     assert(!UI.Playback.Tick(.25, UI.State));
     UI.State.Choices = 0;
@@ -307,6 +367,27 @@ int main()
     UI.State.PlaySequenceCue = false;
     const int AdvanceBefore = UI.Advances;
     assert(UI.RouteKeyDown(EKeys::Enter, false) && UI.Advances == AdvanceBefore + 1);
+
+    // Airloft's prompt appears after three seconds of reading, excluding log time.
+    UI.State.InLevelSequence = false;
+    UI.DialogueInstance.Current = {1, 3.f};
+    UI.UpdateAdvanceDelay(0);
+    UI.UpdateAdvanceDelay(2.f);
+    UI.RefreshControls();
+    assert(UI.AdvanceArea.Visibility == ESlateVisibility::Hidden && !UI.AdvanceFace.Enabled);
+    const int BeforeDelay = UI.Advances;
+    assert(UI.RouteKeyDown(EKeys::Enter, false) && UI.Advances == BeforeDelay);
+    UI.Playback.ToggleLog();
+    UI.UpdateAdvanceDelay(4.f);
+    UI.Playback.ToggleLog();
+    assert(UI.WaitingForLine());
+    UI.UpdateAdvanceDelay(1.f);
+    UI.RefreshControls();
+    assert(UI.AdvanceFace.Enabled && UI.AdvanceArea.Visibility == ESlateVisibility::SelfHitTestInvisible);
+    assert(UI.RouteKeyDown(EKeys::Enter, false) && UI.Advances == BeforeDelay + 1);
+    UI.DialogueInstance.Current = {2, 0.f};
+    UI.UpdateAdvanceDelay(0.f);
+    assert(!UI.WaitingForLine() && !UI.bTimedLine);
 
     UUserWidget NextScreen;
     UI.ControllerInstance.DialogueWidget = &NextScreen;

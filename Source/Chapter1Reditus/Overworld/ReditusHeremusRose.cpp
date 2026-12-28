@@ -175,11 +175,13 @@ void UReditusHeremusRose::WorldCleanup(UWorld* World, bool, bool)
     bPicking=false;
 }
 
-void UReditusHeremusRose::RegisterNorthRose(AActor* Rose)
+void UReditusHeremusRose::RegisterNorthRose(AActor* Rose, bool AllowSkipPicking, bool AllowSkipEncounter)
 {
     auto* Self=Rose::Subsystem(Rose);
     if (!Self) return;
     Self->Plant=Rose;
+    Self->bAllowSkipPicking=AllowSkipPicking;
+    Self->bAllowSkipEncounter=AllowSkipEncounter;
     Self->Site=Rose->GetActorLocation();
     Self->Oasis=Rose->GetLevel();
     // The three original layout guides on the bank are separate from both
@@ -262,7 +264,8 @@ void UReditusHeremusRose::StartScene(bool bSafe, bool bReturn)
     auto* Play=PC ? PC->FindFunction(TEXT("PlayLevelSequence")) : nullptr;
     auto* Target=Play ? FindFProperty<FObjectPropertyBase>(Play,TEXT("LevelSequenceActor")) : nullptr;
     auto* Done=Play ? FindFProperty<FDelegateProperty>(Play,TEXT("EventOnFinished")) : nullptr;
-    if (!Actor || !Actor->GetSequencePlayer() || !Target || !Done || !PC->FindFunction(TEXT("SequenceFinished")) || Rose::Flag(PC,"IsSequence"))
+    auto* AllowSkip=Play ? FindFProperty<FBoolProperty>(Play,TEXT("AllowSkip")) : nullptr;
+    if (!Actor || !Actor->GetSequencePlayer() || !AllowSkip || !Target || !Done || !PC->FindFunction(TEXT("SequenceFinished")) || Rose::Flag(PC,"IsSequence"))
     {
         UE_LOG(LogTemp,Error,TEXT("Heremus Rose: missing oasis sequence or controller binding"));
         return;
@@ -275,6 +278,7 @@ void UReditusHeremusRose::StartScene(bool bSafe, bool bReturn)
     if (!bSafe) Scene->SetFrameRange(bReturn ? 240 : 0,bReturn ? 76 : 316);
     Scene->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(Scene->GetStartTime().Time,EUpdatePositionMethod::Jump));
     FStructOnScope Args(Play);
+    AllowSkip->SetPropertyValue_InContainer(Args.GetStructMemory(),bSafe ? bAllowSkipPicking : bAllowSkipEncounter);
     Target->SetObjectPropertyValue_InContainer(Args.GetStructMemory(),Actor);
     Done->ContainerPtrToValuePtr<FScriptDelegate>(Args.GetStructMemory())->BindUFunction(this,
         GET_FUNCTION_NAME_CHECKED(UReditusHeremusRose,FinishScene));

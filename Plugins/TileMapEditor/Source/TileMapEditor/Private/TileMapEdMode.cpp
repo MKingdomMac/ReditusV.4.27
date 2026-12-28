@@ -15,6 +15,49 @@
 
 #define LOCTEXT_NAMESPACE "FTileMapEdMode"
 
+// A single diagonal on a tall corner leaves the top of the next square
+// block exposed. Preview and paint the same run. Stop at a landing, a
+// differently painted block, a modular override or the surrounding floor.
+static int32 ExposedCornerDepth(
+	const ATileMapTerrainActor* Terrain, FIntVector Cell, const FIntVector& Rise)
+{
+	const FIntVector Side(-Rise.Y, Rise.X, 0);
+	const FIntVector Down(0, 0, -1);
+	const auto Shape = [Terrain](int32 Id)
+	{
+		return Terrain->TilePalette.IsValidIndex(Id - 1)
+			? Terrain->TilePalette[Id - 1].AutoShape : ETileMapAutoShape::Manual;
+	};
+	int32 Type = Terrain->GetBlockTileType(Cell);
+	// Allow another click on a previously cut top to extend it through
+	// the supporting blocks without converting a stair or vertical ramp.
+	if (Shape(Type) == ETileMapAutoShape::DiagonalEdge && Terrain->HasBlock(Cell + Down))
+	{
+		Type = Terrain->GetBlockTileType(Cell + Down);
+	}
+	if (Shape(Type) == ETileMapAutoShape::Stair || Shape(Type) == ETileMapAutoShape::Ramp)
+	{
+		return 1;
+	}
+	if (Terrain->IsBlockExcludedFromContinuousTerrain(Cell) ||
+		Terrain->HasBlock(Cell - Rise) || Terrain->HasBlock(Cell + Side))
+	{
+		return 1;
+	}
+	int32 Depth = 1;
+	for (Cell += Down; Terrain->HasBlock(Cell); Cell += Down)
+	{
+		if (Terrain->HasBlock(Cell - Rise) || Terrain->HasBlock(Cell + Side) ||
+			Terrain->IsBlockExcludedFromContinuousTerrain(Cell) ||
+			Terrain->GetBlockTileType(Cell) != Type)
+		{
+			break;
+		}
+		++Depth;
+	}
+	return Depth;
+}
+
 const FEditorModeID FTileMapEdMode::EM_TileMapEdModeId =
 TEXT("EM_TileMapEdMode");
 
@@ -922,6 +965,17 @@ bool FTileMapEdMode::ApplyActiveToolAtRay(
 			SlantTileTypes.Add(SlantTileType);
 		}
 
+		if (SlantMode == ETileMapSlantMode::DiagonalEdge && bCutExposedStack)
+		{
+			const int32 Depth = ExposedCornerDepth(TerrainActor, CurrentPosition, RampStep);
+			const int32 CutType = SlantTileTypes[0];
+			for (int32 Layer = 1; Layer < Depth; ++Layer)
+			{
+				RampPositions.Add(CurrentPosition - FIntVector(0, 0, Layer));
+				SlantTileTypes.Add(CutType);
+			}
+		}
+
 		for (const FIntVector& RampPosition : RampPositions)
 		{
 			PaintedCellsThisStroke.Add(RampPosition);
@@ -929,7 +983,7 @@ bool FTileMapEdMode::ApplyActiveToolAtRay(
 
 		bool bRemovedCutSide = false;
 
-		if (SlantMode == ETileMapSlantMode::DiagonalEdge)
+		if (SlantMode == ETileMapSlantMode::DiagonalEdge && !bCutExposedStack)
 		{
 			TArray<FIntVector> BlocksToRemove;
 			const TArray<FIntVector> ExistingBlocks =
@@ -1128,7 +1182,7 @@ void FTileMapEdMode::DrawSlantCursorPreview(
 
 	const float Size = FMath::Max(TerrainActor->GridSize, 1.0f);
 	const float HalfSize = Size * 0.5f;
-	const float BottomZ = CursorPreviewGridPosition.Z * Size;
+	float BottomZ = CursorPreviewGridPosition.Z * Size;
 	const float TopZ = BottomZ + Size;
 	const FVector2D CellCenter(
 		(CursorPreviewGridPosition.X + 0.5f) * Size,
@@ -1231,6 +1285,11 @@ void FTileMapEdMode::DrawSlantCursorPreview(
 
 	if (SlantMode == ETileMapSlantMode::DiagonalEdge)
 	{
+		if (bCutExposedStack)
+		{
+			const FIntVector Rise(int32(RiseAxis.X), int32(RiseAxis.Y), 0);
+			BottomZ = TopZ - Size * ExposedCornerDepth(TerrainActor, CursorPreviewGridPosition, Rise);
+		}
 		// The generated diagonal tile retains the triangular half pointing
 		// in the selected cut direction. Preview that exact prism footprint.
 		const FVector2D PlanPoints[3] =

@@ -84,7 +84,19 @@ void UReditusQuestSubsystem::PumpSequences()
     SequenceActor = nullptr; bOwnSequenceActor = false; bOpenedSequenceDialogue = false;
     if (!ActiveSequence.PlacedActorTag.IsNone())
     {
-        const auto* Expected = ActiveSequence.Sequence.LoadSynchronous();
+        const ULevelSequence* Expected = ActiveSequence.Sequence.LoadSynchronous();
+        // These two authored tutorials reference the original camp by asset and tag.
+        // Only accept the corresponding rebound copy in the alternate level.
+        if (Expected && World->GetMapName().EndsWith(TEXT("RediitCampV2")) &&
+            (Expected->GetPathName() == TEXT("/Game/Sequence/CraftTutorial.CraftTutorial") ||
+             Expected->GetPathName() == TEXT("/Game/Sequence/CraftTutorial2.CraftTutorial2")))
+        {
+            const FString Name = Expected->GetName();
+            const FString Path = World->GetMapName().EndsWith(TEXT("NewRediitCampV2"))
+                ? FString::Printf(TEXT("/Game/CampRebuild/Cinematics/%s.%s"), *Name, *Name)
+                : FString::Printf(TEXT("/Game/CampOverlook/LS_RC2_%s.LS_RC2_%s"), *Name, *Name);
+            Expected = LoadObject<ULevelSequence>(nullptr, *Path);
+        }
         int32 Matches = 0;
         for (TActorIterator<ALevelSequenceActor> It(World); It; ++It)
             if (It->ActorHasTag(ActiveSequence.PlacedActorTag)) { SequenceActor = *It; ++Matches; }
@@ -121,7 +133,13 @@ void UReditusQuestSubsystem::PumpSequences()
     if (auto* PC = UGameplayStatics::GetPlayerController(World, 0))
     {
         if (ActiveSequence.MovePlayerBeforePlayback)
-            if (auto* Pawn = PC->GetPawn()) Pawn->SetActorLocation(ActiveSequence.PlayerLocation, false, nullptr, ETeleportType::TeleportPhysics);
+        {
+            // The V2 forge moved. Its placed tutorial actors double as local
+            // arrival markers so the same quest row still works in V1.
+            const FVector Location = SequenceActor->ActorHasTag(TEXT("RC_ForgeArrival"))
+                ? SequenceActor->GetActorLocation() : ActiveSequence.PlayerLocation;
+            if (auto* Pawn = PC->GetPawn()) Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+        }
         if (auto* Property = FindFProperty<FObjectPropertyBase>(PC->GetClass(), TEXT("Current Sequence ")))
             if (SequenceActor->IsA(Property->PropertyClass))
             {
@@ -132,9 +150,7 @@ void UReditusQuestSubsystem::PumpSequences()
     }
     SequencePlayer->OnFinished.AddUniqueDynamic(this, &UReditusQuestSubsystem::SequenceFinished);
     SequencePlayer->OnStop.AddUniqueDynamic(this, &UReditusQuestSubsystem::SequenceStopped);
-    if (ActiveSequence.Dialogue)
-        UReditusSequenceSkipLibrary::ConfigureLevelSequenceSkipping(World, SequenceActor, {}, false);
-    SequencePlayer->Play();
+    UReditusSequenceSkipLibrary::PlayStorySequence(SequenceActor, ActiveSequence.AllowSkip);
 }
 
 bool UReditusQuestSubsystem::PlayQuestSceneDialogue(ULevelSequencePlayer* Player)

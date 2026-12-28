@@ -80,13 +80,23 @@ public:
     bool HasCampFuel() const;
 
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") ULevelSequence* CampSequence = nullptr;
+    UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Camp|Story", meta=(DisplayName="Allow Skip (Camp Conversation)"))
+    bool bAllowCampSkip = true;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") UDialogue* CampConversation = nullptr;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") UDialogue* HandInDialogue = nullptr;
+    /** First entry only. Plays the exhaustion and fuel request before Airloft takes over. */
+    UPROPERTY(EditInstanceOnly, Category="Camp|Story") ULevelSequence* ArrivalSequence = nullptr;
+    UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Camp|Story", meta=(DisplayName="Allow Skip (Arrival)"))
+    bool bAllowArrivalSkip = true;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") UDialogue* Briefing = nullptr;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") TSubclassOf<UUserWidget> DialogueClass;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") TArray<AActor*> WaitingParty;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story") AActor* AirloftStandIn = nullptr;
     UPROPERTY(EditInstanceOnly, Category="Camp|Story", meta=(ClampMin="0")) float IgnitionTime = 1.6f;
+
+    /** Optional score and ambience for the marked camp sequence. */
+    UPROPERTY(EditInstanceOnly, Category="Camp|Story") class USoundBase* CampTheme = nullptr;
+    UPROPERTY(EditInstanceOnly, Category="Camp|Story") USoundBase* CampWind = nullptr;
 
     bool CanGiveFuel(APlayerController* PC) const;
     void ConfirmFuel(APlayerController* PC);
@@ -97,15 +107,25 @@ public:
 private:
     UFUNCTION() void Refresh();
     UFUNCTION() void FinishScene();
-    bool StartCampSequence();
+    bool StartCampSequence(bool bArrival = false);
+    bool bArriving = false;
     bool OpenDialogue(UDialogue* Dialogue);
     void AdvanceStory();
+    void FollowCampLine();
+    void FadeCampSound();
+    UPROPERTY(Transient) class UAudioComponent* Score = nullptr;
+    UPROPERTY(Transient) UAudioComponent* Storm = nullptr;
+    TMap<int32, float> DialogueStarts;
+    int32 LastCampLine = INDEX_NONE;
+    float DialogueEnd = 0.f;
+    bool bFireLit = false;
+    bool bInVision = false;
     void SetStoryInput(bool Locked);
     bool SendAirloft();
     bool RejoinParty();
     void SetCampCast(bool Waiting, bool ShowAirloft);
 
-    enum class EPhase : uint8 { Free, Found, Instructions, Choosing, Lighting, Talking, Ending };
+    enum class EPhase : uint8 { Free, Found, Choosing, Opening, Talking, Ending };
     EPhase Phase = EPhase::Free;
     bool bConfirmed = false;
     bool bLocked = false;
@@ -151,4 +171,3 @@ class CHAPTER1REDITUS_API UReditusCampFuelEvent : public UDialogueEvents
 public:
     virtual void RecieveEventTriggered_Implementation(APlayerController* ConsideringPlayer, AActor* NPCActor) override;
 };
-

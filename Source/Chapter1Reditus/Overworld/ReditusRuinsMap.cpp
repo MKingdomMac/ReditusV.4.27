@@ -1,4 +1,5 @@
 #include "ReditusRuinsMap.h"
+#include "ReditusDialoguePatrol.h"
 #include "AIController.h"
 #include "ReditusStoryQuestLibrary.h"
 #include "Engine/DataTable.h"
@@ -17,6 +18,15 @@
 #include "Engine/LevelScriptActor.h"
 #include "Engine/Level.h"
 #include "MapViewComponent.h"
+#include "MapIconComponent.h"
+#include "MapQuestMarkerLibrary.h"
+#include "MapTrackerComponent.h"
+#include "ReditusSequenceSkip.h"
+#include "Components/WidgetComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/Texture2D.h"
+#include "PaperFlipbookComponent.h"
+#include "Widgets/Images/SImage.h"
 #include "Rendering/DrawElements.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectIterator.h"
@@ -113,8 +123,93 @@ void UReditusRuinsMap::AttachLayers(APlayerController* PC)
     }
 }
 
+void UReditusRuinsMap::UpdateServiceMarkers(APlayerController* PC, APawn* Player)
+{
+    auto* GameState = GetWorld()->GetGameState();
+    auto* Tracker = GameState ? GameState->FindComponentByClass<UMapTrackerComponent>() : nullptr;
+    if (!IsValid(Tracker)) return;
+    const auto& Icons = Tracker->GetMapIcons();
+    for (auto It = ServiceMarkers.CreateIterator(); It; ++It)
+    {
+        if (It.Key().IsValid() && It.Value().IsValid() && Icons.Contains(It.Key().Get())) continue;
+        if (auto* Widget = It.Value().Get()) Widget->DestroyComponent();
+        It.RemoveCurrent();
+    }
+
+    auto* GI = GetWorld()->GetGameInstance();
+    auto* Scenes = GI ? GI->GetSubsystem<UReditusSequenceSkipSubsystem>() : nullptr;
+    const auto* State = IsValid(PC) ? FindFProperty<FByteProperty>(PC->GetClass(), TEXT("gameState")) : nullptr;
+    const bool Exploring = State && State->Enum && IsValid(Player) && PC->InputEnabled() &&
+        State->GetPropertyValue_InContainer(PC) == State->Enum->GetValueByNameString(TEXT("NewEnumerator0")) &&
+        !ReadRuinsFlag(PC, TEXT("isInputBlocked")) && !(Scenes && Scenes->FindSequencePlayer(PC));
+    const auto* Style = GetDefault<UMapQuestMarkerStyle>();
+    for (auto* Icon : Icons)
+    {
+        AActor* Owner = IsValid(Icon) ? Icon->GetOwner() : nullptr;
+        if (!IsValid(Owner) || !Owner->GetRootComponent()) continue;
+        auto* Widget = ServiceMarkers.FindRef(Icon).Get();
+        if (!Exploring || Icon->OverheadMarker == EMapOverheadMarkerMode::Hide || Owner->IsHidden() || !Icon->IsIconVisible() || !Icon->GetIconTexture() ||
+            FVector::DistSquared(Owner->GetActorLocation(), Player->GetActorLocation()) > FMath::Square(1400.f))
+        {
+            if (Widget && Widget->IsVisible()) Widget->SetVisibility(false);
+            continue;
+        }
+        if (!Widget)
+        {
+            // Match the base Blueprints so copies and child travel sites inherit the marker.
+            static const FName Shop(TEXT("BP_ShopBase_C")), Forge(TEXT("BP_ForgeBase_C")),
+                Save(TEXT("BP_SavePoint_C")), Travel(TEXT("BP_FastTravel_C"));
+            const UClass* Kind = Owner->GetClass();
+            while (Kind && Kind->GetFName() != Shop && Kind->GetFName() != Forge &&
+                Kind->GetFName() != Save && Kind->GetFName() != Travel)
+                Kind = Kind->GetSuperClass();
+            if (!Kind && Icon->OverheadMarker != EMapOverheadMarkerMode::Show) continue;
+
+            const FName Type = Kind ? Kind->GetFName() : NAME_None;
+            // Ignore sparks and interaction volumes when finding the top of the anvil.
+            FVector Top = Owner->GetActorLocation();
+            if (Type == Forge) Top.Z += 48.f;
+            else if (Type == Travel) Top.Z += 112.f;
+            else if (Type == Save) Top.Z += 70.f;
+            else
+            {
+                auto* Sprite = Owner->FindComponentByClass<UPaperFlipbookComponent>();
+                if (Sprite && Sprite->GetFlipbook())
+                    Top = Sprite->Bounds.Origin + FVector(0, 0, Sprite->Bounds.BoxExtent.Z);
+                else Top.Z += 80.f;
+            }
+
+            // Generated shop glyphs use the same portrait grid as quest markers.
+            const auto* Texture = Icon->GetIconTexture();
+            const float Size = Style->OverheadSize.X;
+            const bool Portrait = Texture->GetSizeY() > Texture->GetSizeX();
+            auto Brush = MakeShared<FSlateBrush>();
+            Brush->SetResourceObject(Icon->GetIconTexture());
+            Brush->ImageSize = Portrait ? Style->OverheadSize : FVector2D(Size, Size);
+            Widget = NewObject<UWidgetComponent>(Owner, NAME_None, RF_Transient);
+            Widget->SetWidgetSpace(EWidgetSpace::Screen);
+            Widget->SetDrawSize(Brush->ImageSize);
+            Widget->SetPivot(FVector2D(.5f, 1.f));
+            Widget->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Widget->SetupAttachment(Owner->GetRootComponent());
+            Widget->SetSlateWidget(SNew(SImage)
+                .Image_Lambda([Brush]() -> const FSlateBrush* { return &Brush.Get(); })
+                .ColorAndOpacity(Icon->GetIconDrawColor())
+                .Visibility(EVisibility::HitTestInvisible));
+            Owner->AddInstanceComponent(Widget);
+            Widget->RegisterComponent();
+            Widget->SetWorldLocation(Top + Style->OverheadOffset + FVector(0, 0, Icon->OverheadHeightOffset));
+            ServiceMarkers.Add(Icon, Widget);
+        }
+        if (!Widget->IsVisible()) Widget->SetVisibility(true);
+    }
+}
+
 void UReditusRuinsMap::Deinitialize()
 {
+    for (const auto& Pair : ServiceMarkers)
+        if (auto* Widget = Pair.Value.Get()) Widget->DestroyComponent();
+    ServiceMarkers.Reset();
     for (auto L:Layers) if (L.IsValid()) L->RemoveFromParent();
     Layers.Reset();
     Guards.Reset();
@@ -132,14 +227,16 @@ void UReditusRuinsMap::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
     UWorld* W=GetWorld();
-    if (!W || !W->IsGameWorld() || !W->GetMapName().EndsWith(TEXT("DeepHeremus"))) return;
+    if (!W || !W->IsGameWorld() || W->GetNetMode() == NM_DedicatedServer) return;
     const float Now=W->GetTimeSeconds();
     if (Now<NextRead) return;
     NextRead=Now+.085f;
     Sight.Reset();
     APlayerController* PC=W->GetFirstPlayerController();
     APawn* Player=PC ? PC->GetPawn() : nullptr;
-    if (!IsValid(Player)) return;
+    UpdateServiceMarkers(PC, Player);
+    // Only the stealth quest and its sight overlays are local to the ruins.
+    if (!IsValid(Player) || !W->GetMapName().EndsWith(TEXT("DeepHeremus"))) return;
     const FVector At=Player->GetActorLocation();
     // The placed rectangular trigger also owns the Blueprint overlap events.
     // Use its footprint so moving the yard keeps the HUD and the bet together.
@@ -187,7 +284,7 @@ void UReditusRuinsMap::Tick(float DeltaTime)
         const auto* Seen=Perception->GetActorInfo(*Player);
         Cone.bAlert=Seen && Seen->IsSenseActive(UAISense::GetSenseID<UAISense_Sight>()) &&
             !ReadRuinsFlag(AI,TEXT("PlayerIsCloaked"));
-        if (InYard && Cone.bAlert && ReadRuinsFlag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
+        if (InYard && Cone.bAlert && !UReditusDialoguePatrol::IsHeld(W) && ReadRuinsFlag(AI,TEXT("ShouldNotBeSeen"))) ReportSight(W,PC);
         const float Radius=Cone.bAlert ? Config->LoseSightRadius : Config->SightRadius;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(RuinsSight),true,Guard);
         Params.AddIgnoredActor(Player);

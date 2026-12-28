@@ -198,7 +198,10 @@ namespace ReditusHUDSkin
         return Result;
     }
 
-    // Statuses 0-16 keep their old indices. Markers stay 17-21; AMP Block is 22.
+    // Statuses 0-16 keep their old indices. Markers stay 17-21, AMP Block is 22.
+    constexpr int SlowGlyph=23;
+    constexpr int BadgeGlyphCount=SlowGlyph+1;
+
     inline Image EnemyBadgeGlyph(int Kind)
     {
         static const char* const Shapes[]={
@@ -221,7 +224,35 @@ namespace ReditusHUDSkin
             "    ###""     ##""    # #""   #   ""  #    "" #     ""#      ",
         };
         Image Result(16,16);
-        if (Kind>=0 && Kind<17)
+        if (Kind==SlowGlyph)
+        {
+            // Keep the arrow clear of the hourglass, also used alone for Exhausted.
+            static const char Shape[16][17]={
+                "................",
+                "hhhhhhhhhh......",
+                "bbbbbbbbbb......",
+                ".hb....hb.......",
+                ".hbssssbb...hh..",
+                "..hbssbb....hh..",
+                "...hbbb.....hh..",
+                "....hh......hh..",
+                "....bb......hh..",
+                "...hbbb...hhhhhh",
+                "..hb..bb..shhhhs",
+                ".hb.ss.bb..shhs.",
+                ".hbssssbb...ss..",
+                "hhhhhhhhhh......",
+                "bbbbbbbbbb......",
+                "................"
+            };
+            for (int Y=0; Y<16; ++Y) for (int X=0; X<16; ++X)
+            {
+                const char Dot=Shape[Y][X];
+                if (Dot!='.') Put(Result,X,Y,Dot=='h' ? Pixel(172,243,255) :
+                    Dot=='s' ? Pixel(67,193,255) : Pixel(52,123,239));
+            }
+        }
+        else if (Kind>=0 && Kind<17)
         {
             const Pixel Color=Kind==1 ? Pixel(204,103,255) : Kind>=11 ? Pixel(92,224,245) : Pixel(255,161,128);
             for (int Y=0; Y<7; ++Y) for (int X=0; X<7; ++X)

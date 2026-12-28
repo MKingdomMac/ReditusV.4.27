@@ -1,0 +1,22 @@
+// Hold the cutaway at normal screen size. The background has no residents
+// or walls from this room, so a magnified street cannot double the player.
+float3 src=Scene.rgb;
+
+float2 uv=GetViewportUV(Parameters);
+float2 delta=uv-.5;
+if(abs(Stencil.r-233.0)<.5 || (abs(Stencil.r-232.0)<.5 && Depth.r+1.5>=RoomDepth.r)){
+ float hot=1.-smoothstep(.02,.32,length(delta*float2(1.5,1.)));
+ float3 hearth=src*(1.+hot*float3(.36,.23,.095))+hot*float3(.028,.014,.002);
+ return lerp(src,hearth,saturate(Dusk));
+}
+float2 tap=.5+delta*.5;
+float3 back=Texture2DSample(Street,StreetSampler,tap).rgb*2.;
+[unroll] for(int i=0;i<6;i++){
+ float t=1.047198*i;
+ back+=Texture2DSample(Street,StreetSampler,tap+float2(.0028*cos(t),.0049*sin(t))).rgb;
+}
+back=lerp(src,back*.125,HasStreet);
+float y=dot(back,float3(.28,.59,.13));
+float vignette=1.-.85*smoothstep(.18,.59,length(delta*float2(1.05,1.)));
+float3 night=lerp(back,y.xxx,.34)*float3(.29,.245,.30)*vignette+float3(.014,.014,.028);
+return lerp(src,night,saturate(Dusk));

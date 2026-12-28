@@ -1,4 +1,6 @@
 #include "SilkHollowEntrance.h"
+#include "ReditusSequenceSkip.h"
+#include "Engine/GameInstance.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -465,8 +467,25 @@ bool ASilkHollowEntrance::BeginFall(APlayerController* PC,APawn* P)
     PC->SetViewTarget(FixedCamera);
     if (Rumble) UGameplayStatics::PlaySoundAtLocation(this,Rumble,GetActorLocation(),.65f,.83f);
     Phase=EPhase::Falling;
+    // This actor keeps the movement lock until the streamed cave is ready.
+    if (auto* Skip=GetGameInstance()->GetSubsystem<UReditusSequenceSkipSubsystem>())
+    {
+        FReditusSequenceSkipHandoff Handoff;
+        Handoff.BindDynamic(this,&ASilkHollowEntrance::SkipCollapse);
+        Skip->Configure(SequenceActor,bAllowSkip,Handoff,false,false);
+    }
     Player->Play();
     return true;
+}
+
+void ASilkHollowEntrance::SkipCollapse()
+{
+    if (Phase!=EPhase::Falling) return;
+    if (!bFaded) Dim();
+    TransferTarget=HollowOrigin+Landing;
+    Phase=EPhase::Transfer;
+    Elapsed=0;
+    if (!RequestCave()) Release(true);
 }
 
 void ASilkHollowEntrance::Transfer(bool bEntering)

@@ -43,7 +43,7 @@ UENUM(BlueprintType)
 enum class EReditusQuestItemKind : uint8 { Usable, Misc, KeyItem, Equipment, Recipe };
 
 UENUM(BlueprintType)
-enum class EReditusQuestNoticeKind : uint8 { Added, Updated, Completed, Failed };
+enum class EReditusQuestNoticeKind : uint8 { Added, Updated, Completed, Failed, ReadyToTurnIn };
 
 UENUM(BlueprintType)
 enum class EReditusQuestTimerMode : uint8 { None, Wait, Deadline };
@@ -94,6 +94,8 @@ struct REDITUSQUESTNPC_API FReditusQuestSequence
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence", meta=(InlineEditConditionToggle)) bool MovePlayerBeforePlayback = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence", meta=(EditCondition="MovePlayerBeforePlayback", DisplayName="Move Player to Location"))
     FVector PlayerLocation = FVector::ZeroVector;
+    /** Allow a held skip up to the next unanswered player choice. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sequence") bool AllowSkip = true;
     // Internal correlation only; never match follow-ups merely by shared sequence asset.
     UPROPERTY(Transient) FGuid NPCFollowUpRequestID;
 };
@@ -256,6 +258,10 @@ struct REDITUSQUESTNPC_API FReditusQuestDefinition : public FTableRowBase
     TArray<FDataTableRowHandle> RequiredCompletedQuests;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quest") TArray<FReditusQuestStageDefinition> Stages;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Turn In") TArray<FReditusQuestItemAmount> TurnInItems;
+    /** Optional destination shown when the quest is ready. Set this on custom collection counters too. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Turn In", meta=(MultiLine="true"))
+    FText ReturnInstructions;
+    FText GetReturnInstructions(FName CurrentStage) const;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rewards") FReditusQuestRewards Rewards;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Cinematics") TArray<FReditusQuestSequence> OnCompleteSequences;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Follow Up")
@@ -325,6 +331,7 @@ struct REDITUSQUESTNPC_API FReditusQuestSaveData
 {
     GENERATED_BODY()
     UPROPERTY(BlueprintReadWrite, SaveGame, Category="Quest Save") int32 FormatVersion = 2;
+    UPROPERTY(SaveGame) bool bCampSuppliesGrouped = false;
     UPROPERTY(BlueprintReadWrite, SaveGame, Category="Quest Save") TArray<FReditusQuestSavedRecord> Quests;
     UPROPERTY(BlueprintReadWrite, SaveGame, Category="Quest Save") TArray<FReditusQuestRemovedNPC> RemovedNPCs;
     // Receipts only; actual roster/party data stays in the existing roster save.

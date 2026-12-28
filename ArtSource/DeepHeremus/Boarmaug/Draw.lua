@@ -1,7 +1,7 @@
 -- Boarmaug, guardian of the north bank. Aseprite 1.3.
 -- Draw with root set to this folder, then run Export.lua with the same root.
 dofile(app.params.root.."/../CrownRiders/Pixel.lua")
-local W,H=384,192
+local W,H=384,app.params.slam and 288 or 192
 -- Ash, umber and a cold trace of blue in the depths. Restrict colour to metal and the eye.
 local P=ramp('17121b 241c24 31252c 413137 523e40 634e4e 745e59 876f65 9c8274 b59b85 cbb59a')
 local A=ramp('141019 201b24 2e2730 3f353c 51454a 69575a 806e6d 9c8982 b79f90 d8bea1')
@@ -475,6 +475,12 @@ function draw(t)
  return layers,composite,status
 end
 local idle={0,0,0,0,0,0,0,0,0,0,0,0}
+
+-- Give the rearing pose extra headroom without changing any existing atlas or pivot.
+if app.params.slam then
+ dofile(root..'BellySlam.lua')(bone,pt,leg,flank,mane,head,nap,outline)
+ return
+end
 
 local clips={
  -- A cell lasts n ticks at 20fps. Travel is in the art, feet on the same baseline.

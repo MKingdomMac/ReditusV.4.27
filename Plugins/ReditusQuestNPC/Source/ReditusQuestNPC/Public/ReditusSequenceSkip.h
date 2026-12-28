@@ -11,6 +11,7 @@ class ALevelSequenceActor;
 class APlayerController;
 class UMovieSceneSequencePlayer;
 class UBorder;
+class UCanvasPanelSlot;
 class UImage;
 class UTextBlock;
 class UProgressBar;
@@ -32,6 +33,8 @@ public:
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
 private:
+    void PositionNotice(bool bHint);
+    UPROPERTY(Transient) UCanvasPanelSlot* NoticeSlot = nullptr;
     FText Notice;
     UPROPERTY(Transient) UTextBlock* Caption = nullptr;
     UPROPERTY(Transient) UImage* PromptGlyph = nullptr;
@@ -53,9 +56,13 @@ public:
     virtual UWorld* GetTickableGameObjectWorld() const override;
     virtual TStatId GetStatId() const override;
 
-    bool Configure(ALevelSequenceActor* Actor, bool AllowSkip, FReditusSequenceSkipHandoff Handoff);
+    bool Configure(ALevelSequenceActor* Actor, bool AllowSkip, FReditusSequenceSkipHandoff Handoff, bool UsePlayerFinish = false, bool RestoreInputOnSkip = true);
     bool HasActiveSequence() const;
-    bool CanSkipActiveSequence() const { return bAllowSkip && OnSkipped.IsBound() && HasActiveSequence(); }
+    bool CanSkipActiveSequence() const { return bAllowSkip && (bUsePlayerFinish || OnSkipped.IsBound()) && HasActiveSequence(); }
+    bool IsSkipPromptVisible() const;
+    bool IsCompletingSkipFor(const UMovieSceneSequencePlayer* Player) const { return Player && Player == SkippedPlayer; }
+    bool IsSeekingChoice() const { return bSeekingChoice && HasActiveSequence(); }
+    void StopAtChoice();
     bool IsUsingGamepad() const;
     void ObserveInputDevice(bool bGamepad);
     UTexture2D* GetSkipGlyph();
@@ -71,6 +78,7 @@ public:
     bool IsAutoAdvanceEnabled(UMovieSceneSequencePlayer* Player) const;
 
 private:
+    bool HasDialogueFooter() const;
     bool HasGameInputFocus() const;
     bool CanCapture() const;
     bool BeginAttempt();
@@ -96,11 +104,19 @@ private:
     TSharedPtr<IInputProcessor> InputProcessor;
     TWeakObjectPtr<UMovieSceneSequencePlayer> AutoSequence;
     TWeakObjectPtr<UWorld> AutoWorld;
+    TWeakObjectPtr<UUserWidget> FooterDialogue;
     TWeakObjectPtr<UUserWidget> ObservedDialogue;
     TWeakObjectPtr<APlayerController> DialogueController;
     TWeakObjectPtr<UMovieSceneSequencePlayer> DialogueSequence;
     TWeakObjectPtr<ALevelSequenceActor> LastUnregisteredSequence;
     TWeakObjectPtr<APlayerController> PendingInputController;
+    // Valid only for the synchronous finish callbacks of a deliberate skip.
+    const UMovieSceneSequencePlayer* SkippedPlayer = nullptr;
+    bool bUsePlayerFinish = false;
+    bool bRestoreInputOnSkip = true;
+    bool bSeekingChoice = false;
+    TArray<FFrameTime> CueFrames;
+    bool StepToNextCue(APlayerController* Controller);
     bool bUsesControllerSequence = false;
     bool bPlaybackStarted = false;
     bool bSequenceMayOwnMoveLock = false;
@@ -133,6 +149,10 @@ class REDITUSQUESTNPC_API UReditusSequenceSkipLibrary : public UBlueprintFunctio
 {
     GENERATED_BODY()
 public:
+    // For older story triggers which own their own input and OnFinished bindings.
+    UFUNCTION(BlueprintCallable, Category="Reditus|Cinematics", meta=(DisplayName="Play Story Sequence"))
+    static void PlayStorySequence(ALevelSequenceActor* SequenceActor, bool AllowSkip = true);
+
     // Configure just before Play. The controller's Current Sequence can
     // supply the actor when this node is called in the controller itself.
     UFUNCTION(BlueprintCallable, Category="Reditus|Cinematics", meta=(WorldContext="WorldContextObject", DefaultToSelf="WorldContextObject", DisplayName="Configure Level Sequence Skipping"))

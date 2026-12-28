@@ -1,0 +1,33 @@
+// Perspective cutaway for the field camera. Use the tower threshold as the local
+// origin and leave Sequencer views and the ordinary exterior silhouette intact.
+float3 forward=ResolvedView.ViewForward;
+float3 focus=Eye+800.*forward;
+float3 here=focus-Origin;
+float3 r=Location-focus;
+float3 away=r-dot(r,forward)*forward;
+bool playerView=forward.z<-.48 && forward.z>-.84 && forward.y<-.57;
+bool climbing=here.x>328. && here.x<650. && here.y<79. && here.y>-640. && here.z>-6. && here.z<1780.;
+bool lookout=here.x>-320. && here.x<=328. && here.y<0. && here.y>-616. && here.z>1280.;
+if(playerView && (climbing || lookout)){
+    // Keep each footfall visible. Cut away planks above or between player and camera.
+    // On the roof never clip the walkable floor or the carpet beneath the player.
+    float3 part=Location-Origin;
+    if(lookout && part.z>1310. && r.y>25.){
+        // Dissolve foreground masonry in small pixel clusters rather than punching
+        // a hard circular gap through the solid piers.
+        float3 block=floor(Location/2.8);
+        float grain=frac(dot(block,float3(.245,.563,.766)));
+        float fade=smoothstep(29.,122.,length(away));
+        if(grain>fade) return 0.;
+    }
+    if(climbing && here.y<0. && part.x>331.){
+        if(r.z>140. && r.y>-113.) return 0.;
+        // The slope is steeper than the field angle on the return run.
+        // Cut away the near boards and braces with a soft pixel edge.
+        if (r.y>24. && dot(r,forward)<-24. && r.z>-25.) {
+            float grain=frac(dot(floor(Location/2.6),float3(.245,.563,.766)));
+            if (grain>=smoothstep(46.,77.,length(away))) return 0.;
+        }
+    }
+}
+return 1.;

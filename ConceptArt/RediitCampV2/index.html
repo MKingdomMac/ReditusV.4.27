@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rediit Camp | Reditus</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#181519;color:#faf0db;font:16px/1.5 "Segoe UI",sans-serif}
+main{max-width:1820px;margin:auto;padding:clamp(14px,3vw,48px);padding-top:20px}
+header,.actions,footer,.links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+header{margin:0 0 14px}
+h1{font:normal clamp(25px,2.5vw,40px)/1.14 Georgia,serif;margin:3px 0}
+small,aside,footer{font:600 11px/1.5 "Segoe UI",sans-serif;letter-spacing:.16em;color:#e5b36b;text-transform:uppercase}
+a,button{color:inherit;font:inherit;cursor:pointer}
+button,.actions a{border:1px solid #5b4940;border-radius:6px;background:#272024;padding:8px 13px;text-decoration:none;font-size:14px}
+button:hover,.actions a:hover{background:#453132}
+button:focus-visible,a:focus-visible{outline:3px solid #f9c470;outline-offset:3px}
+[hidden]{display:none!important}
+.stage{display:grid;justify-items:center;background:#100f12;border-radius:6px}
+figure{position:relative;max-width:100%;margin:0}
+#art{display:block;max-height:72vh;max-width:100%;width:auto;height:auto;border-radius:6px}
+.mark{position:absolute;transform:translate(-50%,-50%);border:1px solid #fdd894;background:#1d1214e8;color:#ffe4aa;padding:5px 10px;font-size:clamp(12px,1.05vw,16px);font-weight:600;white-space:nowrap;border-radius:20px;box-shadow:0 2px 9px #14080488}
+.mark:hover{background:#fadc9f;color:#2d1924}
+.mark b{display:none}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:4%;padding:18px 0 14px}
+p{margin:0;color:#e4d7c7;font-size:clamp(15px,1.03vw,18px)}
+.secondary{color:#c6b7aa}
+.links{gap:8px}
+.links button{background:none;color:#f4c984;border:0;padding:4px 0;margin-right:12px}
+.links button:hover{text-decoration:underline}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;padding:18px 0;margin-top:14px;border-top:1px solid #463635}
+nav button{padding:0;position:relative;overflow:hidden;text-align:left;display:flex;flex-direction:column}
+nav button[aria-current=true]{border-color:#f5c673;color:#ffda94;background:#3a2b23}
+nav img{width:100%;aspect-ratio:16/9;object-fit:cover}
+nav span{padding:8px 10px;line-height:1.35}
+footer{color:#b6a097;margin-top:6px}
+@media(max-width:780px){.notes{grid-template-columns:1fr;gap:9px}nav{grid-template-columns:repeat(2,1fr)}.mark span{display:none}.mark b{display:inline}.mark{height:27px;min-width:27px;padding:0 4px}.actions{gap:6px}button,.actions a{padding:7px 10px}}
+@media(max-width:670px){.mark:nth-child(2){left:33%!important;top:33%!important}.mark:nth-child(3){left:43%!important;top:24%!important}.mark:nth-child(4){left:53%!important;top:11%!important}.mark:nth-child(5){left:64%!important}}
+@media(max-height:560px){#art{max-height:none}}
+</style>
+<main>
+<header>
+<div aria-live="polite"><small id="tag"></small><h1 id="title">Rediit Camp</h1></div>
+<div class="actions">
+<button id="map" hidden>Camp overview</button>
+<button id="pins" aria-pressed="true">Hide locations</button>
+<a id="original" href="11-Camp-with-ruins.png" target="_blank" rel="noopener">Full size ↗</a>
+<button id="back" aria-label="Previous artwork">←</button><button id="next" aria-label="Next artwork">→</button>
+</div></header>
+<div class="stage"><figure><img id="art" src="11-Camp-with-ruins.png" alt="Sunset over Rediit Camp"><div id="marks"></div></figure></div>
+<div class="notes"><p id="desc"></p><p class="secondary" id="note"></p></div>
+<div class="links" id="links"></div>
+<nav aria-label="All concept art" id="shelf"></nav>
+<footer><span>Reditus &nbsp; / &nbsp; Environment studies</span><a href="Prompts.md">Art prompts</a></footer>
+</main>
+<script>
+const gallery=[{"id":"11","title":"Rediit Camp","zone":"Panorama","caption":"A communal fire anchors the clearing. The tower rises above the mine in the northeast. Reclaimed homes and a shared water supply line the southern road.","note":"The two open rooms show where the cutaways belong. During play, only the occupied room opens. The full layout keeps twelve tent sites. This panorama shows a selection.","near":["02","08","09","07","05"],"file":"11-Camp-with-ruins.png"},{"id":"09","title":"The Chief Hunter’s workshop","zone":"Southern ruins","caption":"Seven drones share a reclaimed workshop with a terminal, generator and family sleeping area. The Chief Hunter works on the left. His wife and baby sit beside the fire.","note":"The dialogue event DroneMalfunction cues DroneMalf. The drone nearest the back of the right bench sparks. The Chief Hunter’s reward line grants five EMP grenades. Keep the existing dialogue conditions for each event.","near":["06","07"],"file":"09-Chief-Hunter-and-drones.png"},{"id":"07","title":"The well and water storage","zone":"Eastern ruins","caption":"A girl sits beside the public well. Her questions about water lead to different responses on later visits. Follow the exposed pipe to the cistern in the couple’s home.","note":"The elderly couple distribute water. His existing gift is five Med Kits. Two beds, two bowls and the storage vessels keep their home distinct from the widow’s next door.","near":["05","09"],"file":"07-Well-and-water-storage.png"},{"id":"05","title":"The widow’s home","zone":"Eastern ruins","caption":"A patched awning covers one bed. Two mugs, a coat and an empty chair suggest the traveller she is waiting for.","note":"Keep the missing-husband investigation here. The woman seated in the High Priest’s garden is a separate encounter.","near":["07","06"],"file":"05-Widow-ruin-cutaway.png"},{"id":"06","title":"Reclaimed buildings","zone":"Building studies","caption":"The upper row shows two repaired exteriors. Below are a family room and an early workshop study.","note":"Reuse chipped plaster, broken brick, teal trim and salvaged roof sections. For the Chief Hunter’s drone positions, follow the dedicated workshop view.","near":["05","09"],"file":"06-Reclaimed-buildings.png"},{"id":"02","title":"Inside the tents","zone":"Tent studies","caption":"Top row, from left, shows Augustus’s home and Theresa’s. The hunter’s tent and the children’s tent are below.","note":"Use the same doorway reveal throughout. Keep the walking camera fixed at its normal distance. Change the hearth position, fabric, sleeping arrangements and personal objects for each family.","near":["03","06"],"file":"02-Tent-cutaways.png"},{"id":"08","title":"The High Priest’s garden","zone":"North courtyard","caption":"This second well supplies the garden. The children sit at the picnic table, a woman rests beneath the tree and the outhouse stands east of the house.","note":"The sketch makes chess visible. In the game the children’s dialogue describes playing in their heads, so leave the board off the table. Reserve the lane in front of the outhouse for the later bandit reward scene.","near":["03","04","10"],"file":"08-High-Priest-garden.png"},{"id":"03","title":"The waiting room","zone":"Ground floor","caption":"The secretary watches the staircase. The bench on the left lets the mother cross into her line of sight while Augustus approaches the stairs on the right.","note":"The party figures in this layout study indicate scale. The quest storyboard shows how the existing characters enter the scene.","near":["10","04","08"],"file":"03-High-Priest-reception.png"},{"id":"04","title":"The private quarters","zone":"Upper floor","caption":"A carved screen separates the sleeping alcove from the study. Keep the rug and a return path around the furniture clear for the chase.","note":"The rose is an illustration of the private moment. The existing quest controls the actual interruption, dialogue and audience.","near":["10","03"],"file":"04-High-Priest-private-quarters.png"},{"id":"10","title":"Wait or slip upstairs","zone":"Quest storyboard","caption":"The two upper frames are alternatives. Waiting ends at the secretary’s desk with the Decimators. Taking the mother’s offer lets Augustus slip upstairs while she distracts the secretary.","note":"Below, Augustus and Caeser interrupt the chase. The High Priest regains his composure for the audience. The existing sequences are AugustusWaits, HighPriestMaster, DistractHighPriest and highpriestchasinggirl.","near":["03","04","08"],"file":"10-High-Priest-quest.png"},{"id":"01","title":"First camp study","zone":"Earlier panorama","caption":"An early study of the central fire, tower terraces, mine and laser fence.","note":"The revised panorama adds the occupied ruins, water distribution, garden and outhouse.","near":["11"],"file":"01-Camp-panorama.png"}];
+const points=[["02",21,44,"Tents"],["08",40,32,"Garden"],["03",46,21,"Reception"],["04",45,10,"Private quarters"],["10",60,28,"Quest scenes"],["06",27,84,"Reclaimed homes"],["09",50,81,"Chief Hunter"],["07",70,81,"Water storage"],["05",90,81,"Widow"],["07",53,48,"Public well"]];
+const by=id=>document.getElementById(id);
+const at=id=>gallery.findIndex(x=>x.id===id);
+const button=(id,label)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>go(id);return b};
+const go=id=>{if(location.hash==='#'+id)show();else location.hash=id};
+let index=0, pins=true;
+for(const s of gallery){
+ const b=button(s.id,'');const im=new Image();im.src=s.file;im.alt='';const name=document.createElement('span');name.textContent=s.title;
+ b.append(im,name);by('shelf').append(b)
+}
+for(const [id,x,y,label] of points){
+ const b=button(id,'');b.className='mark';b.setAttribute('aria-label',label);
+ const text=document.createElement('span');text.textContent=label;const icon=document.createElement('b');icon.textContent='+';
+ b.append(text,icon);b.style.left=x+'%';b.style.top=y+'%';by('marks').append(b)
+}
+function show(){
+ index=Math.max(0,at(location.hash.slice(1)));const s=gallery[index];
+ by('title').textContent=s.title;by('tag').textContent='Reditus   /   '+s.zone;
+ by('art').src=s.file;by('art').alt=s.title;by('original').href=s.file;
+ by('desc').textContent=s.caption;by('note').textContent=s.note;
+ by('map').hidden=index===0;by('pins').hidden=index!==0;
+ by('marks').hidden=index!==0||!pins;by('pins').textContent=pins?'Hide locations':'Show locations';
+ by('pins').setAttribute('aria-pressed',String(pins));
+ by('links').replaceChildren(...s.near.map(id=>button(id,'↗ '+gallery[at(id)].title)));
+ [...by('shelf').children].forEach((el,n)=>el.setAttribute('aria-current',String(n===index)));
+ window.scrollTo(0,0)
+}
+const step=n=>go(gallery[(index+n+gallery.length)%gallery.length].id);
+by('back').onclick=()=>step(-1);by('next').onclick=()=>step(1);by('map').onclick=()=>go('11');
+by('pins').onclick=()=>{pins=!pins;show()};
+addEventListener('hashchange',show);
+addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey)return;if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1);if(e.key==='Escape')go('11')});
+show()
+</script>
+</html>

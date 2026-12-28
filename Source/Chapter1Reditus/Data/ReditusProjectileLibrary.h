@@ -14,6 +14,26 @@ class UParticleSystemComponent;
 class UPointLightComponent;
 class USoundBase;
 
+UCLASS()
+class CHAPTER1REDITUS_API UReditusCatFeverAction : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UReditusCatFeverAction();
+    virtual void BeginPlay() override;
+    virtual void TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction) override;
+    virtual void OnUnregister() override;
+private:
+    TArray<TWeakObjectPtr<AActor>> Targets;
+    TWeakObjectPtr<UPaperFlipbookComponent> Body, Swipe;
+    TArray<TWeakObjectPtr<UPaperFlipbookComponent>> Claws;
+    UPROPERTY(Transient) UPaperFlipbook* Rake = nullptr;
+    float Age=0.f;
+    bool Hit=false;
+    bool WasVisible=false;
+};
+
+
 /** Reads the existing Blueprint row struct without converting or replacing it. */
 struct CHAPTER1REDITUS_API FReditusProjectileSettings
 {
@@ -109,6 +129,31 @@ private:
     bool bMoved = false;
     bool bLanded = false;
     float Elapsed = 0.f;
+};
+
+/** The Pixel2D contact notify launches the wave. Its travel time is the guard warning. */
+UCLASS()
+class CHAPTER1REDITUS_API UReditusBellySlamAction : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UReditusBellySlamAction();
+    UFUNCTION(BlueprintPure, Category="Reditus|Battle") static bool IsBellySlamActive(AActor* Caster);
+    UFUNCTION(BlueprintCallable, Category="Reditus|Battle") static void ReleaseBellySlam(AActor* Caster, UParticleSystem* Dust, UParticleSystem* Shockwave);
+    virtual void BeginPlay() override;
+    virtual void OnUnregister() override;
+    virtual void TickComponent(float DeltaTime, ELevelTick Tick, FActorComponentTickFunction* Function) override;
+private:
+    static UReditusBellySlamAction* Current(AActor* Caster);
+    void Finish(bool bAdvanceTurn);
+    TWeakObjectPtr<AActor> Attacker;
+    TArray<TWeakObjectPtr<AActor>> Targets;
+    TArray<TWeakObjectPtr<UParticleSystemComponent>> DustPuffs;
+    TArray<TWeakObjectPtr<UParticleSystemComponent>> Waves;
+    FVector Origin = FVector::ZeroVector;
+    float StartedAt = 0.f;
+    float ReleasedAt = -1.f;
+    bool bHit = false;
 };
 
 /** One action per generic skill use. The normal skill completion delegate still advances battle. */

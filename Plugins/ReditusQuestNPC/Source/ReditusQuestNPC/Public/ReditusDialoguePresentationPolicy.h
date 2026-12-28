@@ -73,7 +73,7 @@ namespace ReditusDialoguePresentationPolicy
 
         // A request means "use the existing continue handler once". No choice
         // index is ever emitted by automatic playback or held skip.
-        bool Tick(double Delta, const Snapshot& State)
+        bool Tick(double Delta, const Snapshot& State, bool SeekingChoice = false)
         {
             if (!State.Active || !State.InLevelSequence)
             {
@@ -121,7 +121,9 @@ namespace ReditusDialoguePresentationPolicy
             const bool Skip = IsSkipping() && Elapsed >= .18;
             const bool Autoplay = Auto && !State.VoicePlaying
                 && (HeardVoice ? AfterVoice >= VoicePauseSeconds() : Elapsed >= ReadingSeconds(State.Characters));
-            if (!Skip && !Autoplay) return false;
+            // During a scene skip, advance each ready line once. The reply,
+            // focus and transition guards above still apply.
+            if (!SeekingChoice && !Skip && !Autoplay) return false;
             AwaitChange = true;
             Elapsed = 0;
             return true;

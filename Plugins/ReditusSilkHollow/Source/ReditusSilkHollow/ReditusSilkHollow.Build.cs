@@ -5,6 +5,6 @@ public class ReditusSilkHollow : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "LevelSequence" });
-        PrivateDependencyModuleNames.AddRange(new string[] { "Paper2D", "MovieScene", "MovieSceneTracks" });
+        PrivateDependencyModuleNames.AddRange(new string[] { "Paper2D", "MovieScene", "MovieSceneTracks", "ReditusQuestNPC" });
     }
 }

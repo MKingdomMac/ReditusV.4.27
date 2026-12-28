@@ -62,6 +62,14 @@ struct UGameViewportClient
 };
 struct APlayerController;
 struct UWorld { bool bIsTearingDown = false; APlayerController* Player = nullptr; };
+struct Sequence
+{
+    UWorld* World;
+    bool Playing = false, Paused = false;
+    UWorld* GetWorld() const { return World; }
+    bool IsPlaying() const { return Playing; }
+    bool IsPaused() const { return Paused; }
+};
 struct APlayerController
 {
     UWorld* World = nullptr;
@@ -98,6 +106,7 @@ struct UReditusQuestSubsystem
     UGameInstance Game;
     TArray<int> Timers;
     TArray<int> PendingHUDNotices;
+    TWeakObjectPtr<Sequence> NoticeSequence;
     TWeakObjectPtr<UReditusQuestNotificationsWidget> NotificationView;
     TWeakObjectPtr<UGameViewportClient> NotificationViewport;
     TWeakPtr<SWidget> NotificationLayer;
@@ -126,6 +135,18 @@ int main()
     assert(System.PendingHUDNotices.Num() == 0);
     System.UpdateQuestHUD(&World);
     assert(Viewport.Mounts == 1);
+
+    Sequence Scene{&World, true, false};
+    System.NoticeSequence = &Scene;
+    System.PendingHUDNotices.push_back(7);
+    System.UpdateQuestHUD(&World);
+    assert(System.PendingHUDNotices.Num()==1);
+    Scene.Playing=false; Scene.Paused=true;
+    System.UpdateQuestHUD(&World);
+    assert(System.PendingHUDNotices.Num()==1);
+    Scene.Paused=false;
+    System.UpdateQuestHUD(&World);
+    assert(System.PendingHUDNotices.Num()==0 && System.NotificationView.Get()->Notices.back()==7);
 
     UWorld NextWorld;
     APlayerController NextPlayer{&NextWorld};

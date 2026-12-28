@@ -49,6 +49,15 @@ FText UReditusQuestSubsystem::GetQuestRewardSummary(FDataTableRowHandle Quest)
         : NSLOCTEXT("ReditusQuests", "QuestRewards", "Quest Rewards");
     const auto Append = [](const FText& A, const FText& B)
     { return FText::Format(FText::FromString(TEXT("{0}\n{1}")), A, B); };
+    // Each resident gives their share immediately. The parent has no separate payout.
+    if (Plan.Entries.empty() && IsCampSupplyParent(Quest))
+    {
+        if (Snapshot.State == EReditusQuestState::Completed)
+            return Append(NSLOCTEXT("ReditusQuests", "RewardsReceived", "Rewards Received"),
+                NSLOCTEXT("ReditusQuests", "CampSuppliesReceived", "Gear, supplies and gold from all ten residents."));
+        return Append(Result, NSLOCTEXT("ReditusQuests", "CampSuppliesOffered",
+            "Each resident gives you gear, supplies or gold when you speak to them."));
+    }
     if (Plan.Entries.empty()) return Append(Result, NSLOCTEXT("ReditusQuests", "NoQuestRewards", "None"));
     for (const auto& Entry : Plan.Entries)
     {

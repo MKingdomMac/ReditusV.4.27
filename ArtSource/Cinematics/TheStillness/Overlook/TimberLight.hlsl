@@ -1,0 +1,12 @@
+float3 p=Loc-float3(9500.,-3200.,1500.);
+float3 cell=floor(p/1.7);
+float n=frac(52.982*frac(dot(cell,float3(.06711056,.00583715,.012638))));
+float m=frac(52.982*frac(dot(floor(cell*.37),float3(.06711056,.00583715,.012638))));
+float glow=exp(-pow(abs(p.x-52.+p.y*.4)/460.,2.));
+float3 c=pow(max(Tint.rgb,0.),2.2);
+float a=floor(UV.x*1.7);
+float grain=.79+.4*frac(52.982*frac(a*.083+floor(UV.y*.081)*.0031));
+float check=sin(a*.735+sin(UV.y*.098)*.68);
+c*=grain*(check<-.88?.57:1.)*(.86+.28*n);
+if(Aux.x>.5)c=lerp(c,float3(.13,.091,.075),.44);
+return c*(float3(.53,.53,.56)+float3(.57,.51,.29)*smoothstep(-23.,38.,p.z));

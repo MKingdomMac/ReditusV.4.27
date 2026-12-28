@@ -509,7 +509,7 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     AutoButton = Button(WidgetTree, FText::FromString(TEXT("F6  Auto")), AutoLabel, 17);
     LogButton = Button(WidgetTree, FText::FromString(TEXT("F7  Log")), LogLabel, 17);
     SkipButton = Button(WidgetTree, NSLOCTEXT("ReditusSequence", "SkipFooter", "Hold skip"), SkipLabel, 17);
-    for (auto* B : {AdvanceButton, AutoButton, LogButton, SkipButton})
+    for (auto* B : {SkipButton, AdvanceButton, AutoButton, LogButton})
     {
         FButtonStyle Style;
         Style.SetNormal(FSlateColorBrush(FLinearColor::Transparent));
@@ -550,6 +550,14 @@ void UReditusDialoguePresentationWidget::BuildLayout()
         CaptionSlot->SetHorizontalAlignment(HAlign_Center);
         CaptionSlot->SetVerticalAlignment(VAlign_Center);
         auto* Prompt = PromptFrame(WidgetTree, Content);
+        if (B == AdvanceButton) AdvanceFrame = Prompt;
+        if (B == LogButton) LogFrame = Prompt;
+        if (B == AutoButton) AutoFrame = Prompt;
+        if (B == SkipButton)
+        {
+            SkipFrame = Prompt;
+            SkipFrame->SetVisibility(ESlateVisibility::Collapsed);
+        }
         auto* S = Footer->AddChildToHorizontalBox(Prompt);
         S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
         S->SetPadding(FMargin(4, 0));
@@ -559,7 +567,7 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     LogButton->OnClicked.AddDynamic(this, &UReditusDialoguePresentationWidget::ToggleLog);
     SkipButton->OnPressed.AddDynamic(this, &UReditusDialoguePresentationWidget::SkipPressed);
     SkipButton->OnReleased.AddDynamic(this, &UReditusDialoguePresentationWidget::SkipReleased);
-    Anchored(Canvas, Footer, FAnchors(.36f, .95f, .965f, .995f), 12);
+    Anchored(Canvas, Footer, FAnchors(.035f, .95f, .64f, .995f), 12);
     Footer->SetVisibility(ESlateVisibility::Collapsed);
 
     auto* ChoiceColumn = WidgetTree->ConstructWidget<UVerticalBox>();
@@ -572,7 +580,7 @@ void UReditusDialoguePresentationWidget::BuildLayout()
     ChoiceSlot->SetAlignment(FVector2D(0, .5f)); ChoiceSlot->SetOffsets(FMargin(0, 0, 0, 260));
     ChoiceFrame->SetVisibility(ESlateVisibility::Collapsed);
     StatusLabel = Label(WidgetTree, FText::GetEmpty(), 15, Gold, true);
-    auto* Status = Anchored(Canvas, StatusLabel, FAnchors(.05f, .96f, .35f, .99f), 14);
+    auto* Status = Anchored(Canvas, StatusLabel, FAnchors(.66f, .96f, .965f, .99f), 14);
     Status->SetAlignment(FVector2D(0, 1));
     StatusLabel->SetVisibility(ESlateVisibility::Collapsed);
 
@@ -621,6 +629,12 @@ void UReditusDialoguePresentationWidget::NativeDestruct()
     if (RegisteredInput && FSlateApplication::IsInitialized()) FSlateApplication::Get().UnregisterInputPreProcessor(InputProcessor);
     RegisteredInput = false; InputProcessor.Reset(); InputInactive();
     bPresentationReady = false;
+    if (Interlude>0.f && Source.IsValid()) Source->SetRenderOpacity(SavedAlpha);
+    Interlude=0.f;
+    LastDialogue.Reset();
+    DelayNode = INDEX_NONE;
+    DelayRemaining = 0.f;
+    bTimedLine = false;
     Super::NativeDestruct();
 }
 
@@ -635,12 +649,45 @@ bool UReditusDialoguePresentationWidget::CanRouteInput() const
         && (W->HasUserFocus(Player) || W->HasUserFocusedDescendants(Player));
 }
 
+void UReditusDialoguePresentationWidget::UpdateAdvanceDelay(float DeltaTime)
+{
+    auto* W = Source.Get();
+    if (!IsValid(W)) return;
+    const auto* N = ReditusDialogueUI::Node(W, TEXT("CurrentNode"));
+    UObject* Asset = ReditusQuestNPCReflection::ReadObject(W, TEXT("InDialogue"));
+    const int32 Id = N ? N->id : INDEX_NONE;
+    if (Id != DelayNode || LastDialogue.Get() != Asset)
+    {
+        LastDialogue = Asset;
+        DelayNode = Id;
+        DelayRemaining = N ? FMath::Max(0.f, N->AdvanceDelay) : 0.f;
+        bTimedLine = DelayRemaining > 0.f;
+    }
+    else if (!Playback.Log)
+        DelayRemaining = FMath::Max(0.f, DelayRemaining - DeltaTime);
+    // Legacy sequence events (e.g. Airloft) hold the widget, then call Allow Input.
+    // Keep their prompt available after the flag clears, even without a controller cut.
+    bool Unable = false;
+    if (ReditusDialogueUI::ReadBool(W, TEXT("Unable to Give Input"), Unable) && Unable)
+        bTimedLine = true;
+}
+
+bool UReditusDialoguePresentationWidget::WaitingForLine() const
+{
+    const auto* N = ReditusDialogueUI::Node(Source.Get(), TEXT("CurrentNode"));
+    if (!N || N->AdvanceDelay <= 0.f) return false;
+    if (auto* System = ReditusDialogueUI::SequenceSkip(this))
+        if (System->IsSeekingChoice()) return false;
+    return DelayNode != N->id || LastDialogue.Get() != ReditusQuestNPCReflection::ReadObject(Source.Get(), TEXT("InDialogue"))
+        || DelayRemaining > 0.f;
+}
+
 bool UReditusDialoguePresentationWidget::InputAllowed() const
 {
     bool Blocked = true, Unable = true;
     // In the exported Blueprint, AllowInput reveals InputImage rather than
     // clearing the initial Unable-to-Give-Input setting.
-    return CanRouteInput() && ReditusDialogueUI::ReadBool(Source.Get(), TEXT("isUIInputBlocked"), Blocked)
+    return Interlude <= 0.f && CanRouteInput() && !WaitingForLine() && ReditusDialogueUI::ReadBool(Source.Get(), TEXT("isUIInputBlocked"), Blocked)
         && ReditusDialogueUI::ReadBool(Source.Get(), TEXT("Unable to Give Input"), Unable) && !Blocked
         && (!Unable || ReditusDialogueUI::Shown(ReditusDialogueUI::WidgetField(Source.Get(), TEXT("InputImage"))));
 }
@@ -764,6 +811,19 @@ void UReditusDialoguePresentationWidget::RefreshDialogueLayout(const FGeometry& 
 void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, float DeltaTime)
 {
     Super::NativeTick(Geometry, DeltaTime);
+    if (Interlude>0.f)
+    {
+        Interlude=FMath::Max(0.f,Interlude-DeltaTime);
+        if (auto* Skip=ReditusDialogueUI::SequenceSkip(this))
+            if (Skip->IsSeekingChoice()) Interlude=0.f;
+        if (Interlude==0.f && Source.IsValid())
+        {
+            Source->SetRenderOpacity(SavedAlpha);
+            LastTime=FPlatformTime::Seconds();
+            if (Source->IsInViewport()) SendContinue(PendingManual);
+        }
+        return;
+    }
     const double Now = FPlatformTime::Seconds(); const double Delta = FMath::Clamp(Now - LastTime, 0.0, .25); LastTime = Now;
     ApplyTextStyle();
     RefreshSpeakerName();
@@ -793,8 +853,9 @@ void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, f
     const bool bFirstPresentation = !bPresentationReady;
     bPresentationReady = true;
     if (bFirstPresentation) RestoreSourceFocus();
+    UpdateAdvanceDelay(DeltaTime);
     const auto State = ReadSnapshot();
-    RefreshDialogueLayout(Geometry, State.InLevelSequence);
+    RefreshDialogueLayout(Geometry, State.InLevelSequence || bTimedLine);
     if (State.Active)
         if (auto* Controller = GetOwningPlayer()) Controller->bShowMouseCursor = false;
     if (auto* System = ReditusDialogueUI::SequenceSkip(this))
@@ -806,6 +867,24 @@ void UReditusDialoguePresentationWidget::NativeTick(const FGeometry& Geometry, f
     }
     RefreshChoices(); UpdateLog(Delta); RefreshControls();
     if (bFirstPresentation) SetRenderOpacity(1.f);
+    if (State.InLevelSequence)
+    {
+        auto* System = ReditusDialogueUI::SequenceSkip(this);
+        if (System && System->IsSeekingChoice())
+        {
+            Playback.Auto = false;
+            if (State.Choices > 0)
+            {
+                System->StopAtChoice();
+                RestoreSourceFocus();
+            }
+            else if (!bFirstPresentation && Playback.Tick(Delta, State, true))
+            {
+                ContinueDialogue();
+            }
+            return;
+        }
+    }
     if (Playback.Tick(Delta, State))
     {
         ContinueDialogue();
@@ -849,7 +928,28 @@ void UReditusDialoguePresentationWidget::Advance()
     Playback.ManualInput(); ContinueDialogue(true); RestoreSourceFocus();
 }
 
+UReditusDialoguePresentationWidget::FBeforeAdvance& UReditusDialoguePresentationWidget::OnBeforeLineAdvance()
+{
+    static FBeforeAdvance Hooks;
+    return Hooks;
+}
+
 void UReditusDialoguePresentationWidget::ContinueDialogue(bool Manual)
+{
+    if (Interlude>0.f || !Source.IsValid()) return;
+    auto* Skip=ReditusDialogueUI::SequenceSkip(this);
+    if (!Skip || !Skip->IsSeekingChoice()) OnBeforeLineAdvance().Broadcast(Source.Get(),Interlude);
+    if (Interlude>0.f)
+    {
+        SavedAlpha=Source->GetRenderOpacity();
+        Source->SetRenderOpacity(0.f);
+        PendingManual=Manual;
+        return;
+    }
+    SendContinue(Manual);
+}
+
+void UReditusDialoguePresentationWidget::SendContinue(bool Manual)
 {
     auto* Dialogue = Source.Get();
     if (!IsValid(Dialogue)) return;
@@ -922,7 +1022,13 @@ bool UReditusDialoguePresentationWidget::RouteKeyDown(const FKey& Key, bool Repe
             (Key == EKeys::PageUp ? -Page : Page), 0.f, DialogueBodyScroll->GetScrollOffsetOfEnd()));
         return true;
     }
-    if (!ReadSnapshot().InLevelSequence) return false;
+    if (ReditusDialogueUI::ConfirmKey(Key) && WaitingForLine()) return true;
+    if (!ReadSnapshot().InLevelSequence)
+    {
+        if (!bTimedLine || !ReditusDialogueUI::ConfirmKey(Key) || ReadSnapshot().Choices) return false;
+        if (!Repeat) Advance();
+        return true;
+    }
     if (Key == EKeys::F6 || Key == EKeys::Gamepad_FaceButton_Top) { if (!Repeat) ToggleAuto(); return true; }
     if (Key == EKeys::F7 || Key == EKeys::Gamepad_FaceButton_Left) { if (!Repeat) ToggleLog(); return true; }
     if (Key == EKeys::LeftShift || Key == EKeys::RightShift || Key == EKeys::Gamepad_RightTrigger)
@@ -1105,7 +1211,9 @@ void UReditusDialoguePresentationWidget::RefreshControls()
     const auto State = ReadSnapshot();
     auto* System = ReditusDialogueUI::SequenceSkip(this);
     const bool bGamepad = System ? System->IsUsingGamepad() : UsingGamepad;
-    if (SequenceControls) SequenceControls->SetVisibility(State.InLevelSequence ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    if (SequenceControls) SequenceControls->SetVisibility(State.InLevelSequence || bTimedLine ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    for (auto* Frame : { AutoFrame, LogFrame })
+        if (Frame) Frame->SetVisibility(State.InLevelSequence ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     StatusLabel->SetVisibility(State.InLevelSequence ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     if (!State.InLevelSequence)
     {
@@ -1119,7 +1227,8 @@ void UReditusDialoguePresentationWidget::RefreshControls()
             if (LogLayer) LogLayer->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
-    const bool Ready = State.Active && !State.Blocked && State.HasDialogueNode && State.ContinueReady;
+    const bool Ready = State.Active && !State.Blocked && State.HasDialogueNode && State.ContinueReady && !Playback.Log && State.Choices == 0;
+    if (AdvanceFrame) AdvanceFrame->SetVisibility(Ready ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Hidden);
     // Labels live outside the disabled button so the waiting state remains
     // readable while the button itself keeps the original input gate.
     const auto PromptState = [](UButton* Button, UTextBlock* Label, bool Available)
@@ -1127,10 +1236,15 @@ void UReditusDialoguePresentationWidget::RefreshControls()
         Button->SetIsEnabled(Available);
         Label->SetColorAndOpacity(FSlateColor(Available ? FLinearColor::White : FLinearColor(.78f, .83f, .88f, 1.f)));
     };
-    PromptState(AdvanceButton, AdvanceLabel, State.Active && !State.Blocked && !Playback.Log && State.ContinueReady && State.Choices == 0);
+    PromptState(AdvanceButton, AdvanceLabel, Ready);
     PromptState(AutoButton, AutoLabel, State.Active);
     PromptState(LogButton, LogLabel, State.Active);
-    PromptState(SkipButton, SkipLabel, State.Active && !Playback.Log && System && System->CanSkipActiveSequence());
+    // This footer label is permanent for skippable dialogue. It never
+    // depends on the four-second hint timer used by shots without a footer.
+    const bool ShowSkip = State.InLevelSequence && State.Choices == 0 && !Playback.Log &&
+        System && System->CanSkipActiveSequence() && !System->IsSeekingChoice();
+    SkipFrame->SetVisibility(ShowSkip ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    PromptState(SkipButton, SkipLabel, ShowSkip && State.Active);
     const TCHAR* AutoState = !Playback.Auto ? TEXT("Off") : (State.Choices > 0 || Playback.Log || !Ready) ? TEXT("Paused") : TEXT("On");
     AutoLabel->SetText(FText::FromString(FString::Printf(TEXT("%s  Auto %s"), bGamepad ? TEXT("Y") : TEXT("F6"), AutoState)));
     AdvanceLabel->SetText(FText::FromString(bGamepad ? TEXT("A  Advance") : TEXT("ENTER  Advance")));

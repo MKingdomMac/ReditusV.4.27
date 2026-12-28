@@ -72,7 +72,14 @@ int main()
     // Real default artwork: distinct symbols, transparent border, body + outline.
     const auto Main = MapQuestMarkerPolicy::Raster(true), Side = MapQuestMarkerPolicy::Raster(false);
     assert(Main != Side);
-    for (auto Pixels : {Main, Side})
+    using MapQuestMarkerPolicy::Service;
+    using MapQuestMarkerPolicy::ServiceRaster;
+    const auto Sword = ServiceRaster(Service::Sword), Shield = ServiceRaster(Service::Shield);
+    const auto Potion = ServiceRaster(Service::Potion), Anvil = ServiceRaster(Service::Anvil);
+    const auto Glyphs = {Main, Side, Sword, Shield, Potion, Anvil};
+    for (auto A = Glyphs.begin(); A != Glyphs.end(); ++A)
+        for (auto B = A + 1; B != Glyphs.end(); ++B) assert(*A != *B);
+    for (const auto& Pixels : Glyphs)
     {
         int Body = 0, Outline = 0, Clear = 0;
         for (int Y = 0; Y < MapQuestMarkerPolicy::Height; ++Y) for (int X = 0; X < MapQuestMarkerPolicy::Width; ++X)

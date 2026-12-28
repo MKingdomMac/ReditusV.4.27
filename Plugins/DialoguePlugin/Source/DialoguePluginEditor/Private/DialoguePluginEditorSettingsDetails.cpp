@@ -99,6 +99,8 @@ void FDialoguePluginEditorSettingsDetails::CustomizeDetails( IDetailLayoutBuilde
 		if (NegotiationField.IsValid()) CurrentNodeCategory.AddProperty(NegotiationField);
 		if (DrawCommentBubble.IsValid()) CurrentNodeCategory.AddProperty(DrawCommentBubble);
 		if (PlayLevelSequenceField.IsValid()) CurrentNodeCategory.AddProperty(PlayLevelSequenceField);
+		const auto DelayField = Child->GetChildHandle(TEXT("AdvanceDelay"));
+		if (DelayField.IsValid()) CurrentNodeCategory.AddProperty(DelayField);
 		if (RecruitmentConditionField.IsValid()) CurrentNodeCategory.AddProperty(RecruitmentConditionField);
 		if (Comment.IsValid()) CurrentNodeCategory.AddProperty(Comment);
 		if (EventsField.IsValid()) CurrentNodeCategory.AddProperty(EventsField);

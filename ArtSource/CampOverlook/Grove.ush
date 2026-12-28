@@ -1,0 +1,37 @@
+// The playable path lies in front of the wall. Place trunks behind its upper beam.
+float2 uv=float2(.50+Location.x/12900.,(1370.-Location.z)/2530.);
+uv.x=1.-abs(frac(.5*uv.x)*2.-1.);
+float skyLift=1.-smoothstep(.0,.071,uv.y);
+float3 forest=Texture2DSample(Valley,ValleySampler,saturate(uv*.992+.004)).rgb;
+// The high tower exposes sky above the woodland card. Break up the sunset in pixel-sized bands.
+float3 sunset=lerp(float3(1.03,.67,.42),float3(.43,.226,.318),smoothstep(0.,.84,-uv.y));
+if(skyLift>0.){
+    float2 p=floor(Location.xz/6.)*6.;
+    p=float2(p.x,p.y-p.x*.041);
+    float2 v=p/float2(483.,116.);
+    float body=0.;
+    float weight=.53;
+    [unroll] for(int octave=0;octave<5;octave++){
+        float2 b=floor(v);
+        float2 t=frac(v);
+        t=t*t*(3.-2.*t);
+        // Integer coordinates keep the two samples of a shared corner identical.
+        float4 lattice=b.x+257.*b.y+float4(0.,1.,257.,258.);
+        float4 r=frac(sin(lattice)*7523.71);
+        body+=weight*lerp(lerp(r.x,r.y,t.x),lerp(r.z,r.w,t.x),t.y);
+        weight*=.52;
+        v=float2(1.71*v.x+1.08*v.y,1.71*v.y-1.08*v.x)+float2(3.4,1.9);
+    }
+    float cover=smoothstep(.621,.72,body)*smoothstep(612.,822.,p.y);
+    float edge=1.-smoothstep(.695,.794,body);
+    sunset=lerp(sunset,lerp(float3(.85,.457,.343),float3(1.57,.91,.56),edge),.63*cover);
+}
+forest=lerp(forest,sunset,skyLift);
+float luma=dot(forest,float3(.28,.55,.17));
+forest=lerp(luma.xxx,forest,.84);
+float3 warm=forest*float3(.97,.79,.75)+float3(.037,.022,.023);
+return warm*(1.-.40*smoothstep(4600.,9000.,abs(Location.x)))*lerp(1.08,.50,smoothstep(.43,.85,uv.y));
+
+
+
+

@@ -6,6 +6,30 @@
 #include "MapEnums.h"
 #include "MapIconComponent.generated.h"
 
+UENUM(BlueprintType)
+enum class EMapOverheadMarkerMode : uint8
+{
+	// Show a marker on shops, forges, save points and fast travel sites.
+	Automatic,
+	// Show the map icon above this actor during exploration.
+	Show,
+	// Keep the minimap pin without the overhead marker.
+	Hide
+};
+
+UENUM(BlueprintType)
+enum class EMapShopType : uint8
+{
+	// Read the wares on shop characters. Forges use the anvil.
+	Automatic,
+	Weapons,
+	Armor,
+	Items,
+	Forge,
+	// Use the Icon Texture assigned under Minimap Icon Rendering.
+	Custom
+};
+
 class UMapTrackerComponent;
 class UMapViewComponent;
 class UMapRendererComponent;
@@ -32,6 +56,18 @@ class MINIMAPPLUGIN_API UMapIconComponent : public UBillboardComponent
 
 public:	
 	UMapIconComponent();
+
+	// Changes both marker icons without modifying the shop stock. Select Custom for your own Icon Texture.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Overhead Marker")
+	EMapShopType ShopType = EMapShopType::Automatic;
+
+	// Automatic recognizes service Blueprints and their children. This setting leaves the minimap pin alone.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Overhead Marker")
+	EMapOverheadMarkerMode OverheadMarker = EMapOverheadMarkerMode::Automatic;
+
+	// Extra height in world units above the calculated sprite or object top. Use a negative value to lower it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Overhead Marker", meta = (Units = "cm"))
+	float OverheadHeightOffset = 0.f;
 
 	// Begin UActorComponent interface
 #if WITH_EDITOR
@@ -212,6 +248,8 @@ public:
 	void ReceiveClicked(const bool bIsLeftMouseButton);
 
 private:
+	EMapShopType ResolveShopType() const;
+
 	// Updates the preview sprite to show in the editor viewport
 	void RefreshPreviewSprite();
 

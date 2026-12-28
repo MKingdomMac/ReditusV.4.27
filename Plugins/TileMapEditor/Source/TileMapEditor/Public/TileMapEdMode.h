@@ -61,6 +61,9 @@ public:
 		return SlantMode;
 	}
 
+	bool CutsExposedStack() const { return bCutExposedStack; }
+	void SetCutExposedStack(bool bEnabled) { bCutExposedStack = bEnabled; }
+
 	void SetSlantAngle(float NewAngle)
 	{
 		SlantAngle = FMath::Clamp(NewAngle, 5.0f, 45.0f);
@@ -262,4 +265,5 @@ private:
 		ETileMapSlantDirection::PositiveX;
 
 	float SlantAngle = 26.565f;
+	bool bCutExposedStack = false;
 };

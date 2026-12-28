@@ -272,6 +272,46 @@ bool FReditusTrainingExitTest::RunTest(const FString& Parameters)
     auto* Result=FindFProperty<FByteProperty>(Controller->GetClass(),TEXT("battleResult"));
     if (!TestTrue(TEXT("Camp encounter has the expected battle state"),Clock && Presenter && Roster &&
         CastField<FObjectPropertyBase>(Roster->Inner) && Current && Owner && Over && Result)) return false;
+    // A shared scene must fall back to the designer's marks after a dummy fight.
+    auto* Scene=Spawn(TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Battle/BP_BattleSceneActor.BP_BattleSceneActor_C"));
+    if (!TestNotNull(TEXT("Shared battle scene"),Scene)) return false;
+    Scene->Tags.AddUnique(TEXT("RC_HisHissness"));
+    auto Slots=[Scene](FName Key) -> TArray<AActor*>&
+    {
+        return *FindFProperty<FArrayProperty>(Scene->GetClass(),Key)->ContainerPtrToValuePtr<TArray<AActor*>>(Scene);
+    };
+    auto* Camera=Cast<AActor>(FindFProperty<FObjectPropertyBase>(Scene->GetClass(),TEXT("staticCamera"))->GetObjectPropertyValue_InContainer(Scene));
+    auto& Marks=Slots(TEXT("playerSpawnLocations"));
+    auto& EnemyMarks=Slots(TEXT("enemySpawnLocations"));
+    if (!TestTrue(TEXT("Scene provides its own camera and markers"),Camera && Marks.Num()==4 && EnemyMarks.Num()==4 && Marks[0] && EnemyMarks[0])) return false;
+    const FTransform HeroMark=Marks[0]->GetActorTransform(),FoeMark=EnemyMarks[0]->GetActorTransform(),AuthoredCamera=Camera->GetActorTransform();
+    auto Original=[&]()
+    {
+        return Marks[0]->GetActorTransform().Equals(HeroMark) && EnemyMarks[0]->GetActorTransform().Equals(FoeMark)
+            && Camera->GetActorTransform().Equals(AuthoredCamera);
+    };
+    auto* Character=FindFProperty<FNameProperty>(Player->GetClass(),TEXT("CharacterID"));
+    const FName Previous=Character->GetPropertyValue_InContainer(Player);
+    Current->SetObjectPropertyValue_InContainer(Controller,Scene);
+    Slots(TEXT("enemyUnits"))={Dummy};
+    Slots(TEXT("playerUnits"))={Player};
+    Character->SetPropertyValue_InContainer(Player,TEXT("Augustus"));
+    Presenter->TrackLegacyEncounter(Scene);
+    TestTrue(TEXT("Augustus keeps the editor setup"),Original());
+    Presenter->ResetTrackedEncounter();
+    Character->SetPropertyValue_InContainer(Player,TEXT("Caeser"));
+    Presenter->TrackLegacyEncounter(Scene);
+    TestFalse(TEXT("Caesar and the practice dummy use training framing"),Original());
+    Presenter->ResetTrackedEncounter();
+    TestTrue(TEXT("Leaving training restores the exact scene"),Original());
+    Slots(TEXT("enemyUnits"))={Bucket};
+    Presenter->TrackLegacyEncounter(Scene);
+    TestTrue(TEXT("Caesar against another enemy keeps the scene"),Original());
+    Presenter->ResetTrackedEncounter();
+    Character->SetPropertyValue_InContainer(Player,Previous);
+    Slots(TEXT("enemyUnits")).Reset();
+    Slots(TEXT("playerUnits")).Reset();
+
     auto& Enemies=*Roster->ContainerPtrToValuePtr<TArray<AActor*>>(Encounter);
     Current->SetObjectPropertyValue_InContainer(Controller,Encounter);
     Owner->SetObjectPropertyValue_InContainer(Controller,Player);

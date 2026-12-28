@@ -11,8 +11,11 @@ def check():
     stage=[a for a in actors.values() if a.actor_has_tag('DHRoseCourt')]
     scene,=[a for a in stage if a.get_class().get_name()=='BP_BattleSceneActor_C']
     assert scene.get_editor_property('staticCamera')
+    highway=actors['BP_InteractionBattle2']
     for actor in spec['sites']:
-        assert actors[actor].get_editor_property('battle')==scene,actor
+        # The yard lookout now shares the Last Span scene with the riders.
+        use_highway=actor=='EnemyNPC1_2' and highway.actor_has_tag('SkyroadStage')
+        assert actors[actor].get_editor_property('battle')==(highway if use_highway else scene),actor
     # Check the factory positions in local coordinates. The entire actor can move.
     groups={'playerSpawnLocations':[(503,480,-5),(483,353,-5),(451,223,-5),(434,61,-5)],
             'enemySpawnLocations':[(-479,444,-5),(-408,343,0),(-343,243,-5),(-254,150,-5)]}

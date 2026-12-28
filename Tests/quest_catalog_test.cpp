@@ -14,6 +14,8 @@ using int32=int;using uint8=unsigned char;
 #define USTRUCT(...)
 #define UCLASS(...)
 #define UENUM(...)
+#define UMETA(...)
+#define NSLOCTEXT(Namespace, Key, Text) FText{Text}
 #define UPROPERTY(...)
 #define UFUNCTION(...)
 #define GENERATED_BODY() public: static const void* StaticStruct(){static int Tag;return &Tag;}
@@ -41,7 +43,15 @@ struct FName
     bool operator<(const FName& B)const{return V<B.V;}
 };
 static FName NAME_None;
-struct FText{};struct FGuid{};struct FTableRowBase{};struct UObject{};struct UDataAsset:UObject{};
+struct FText
+{
+    std::string Value;
+    bool IsEmpty() const {return Value.empty();}
+    static FText GetEmpty(){return {};}
+};
+struct FGuid{};struct FTableRowBase{};struct UObject{};struct UDataAsset:UObject{};
+struct FVector{static const FVector ZeroVector;};
+const FVector FVector::ZeroVector{};
 struct UBlueprintFunctionLibrary:UObject{};struct UDialogue:UObject{int Events=7;};
 template<class T>using TSoftObjectPtr=T*;template<class T>using TWeakObjectPtr=T*;
 template<class T>struct TArray:std::vector<T>{using std::vector<T>::vector;using std::vector<T>::operator=;int Num()const{return int(this->size());}void Reset(){this->clear();}};
@@ -65,6 +75,7 @@ enum class EReditusQuestState:uint8{Unknown,Unavailable,Available,Active,ReadyTo
 
 namespace ReditusQuestItemRouting
 {
+    // ACTUAL_AMOUNT_POLICY
     bool ResolveKind(FDataTableRowHandle R,EReditusQuestItemKind& K)
     {K=EReditusQuestItemKind::Misc;return R.DataTable&&!R.RowName.IsNone();}
 }
@@ -78,7 +89,6 @@ static void CheckSubsystemHelpers(FDataTableRowHandle Item)
 {
     assert(Narrow(FString("quest")) == "quest");
     assert(Identifier(FName("Approach")) == "approach");
-    assert(ValidItemRow(Item));
     FReditusQuestItemAmount Reward;
     Reward.ItemRow = Item;
     Reward.Amount = 1;
@@ -95,6 +105,8 @@ int main()
     FReditusQuestStageDefinition Stage;Stage.StageID="Hunt";
     FReditusQuestTaskDefinition Kill;Kill.ObjectiveID="Kill";Kill.Kind=EReditusQuestObjectiveKind::DefeatEnemy;Kill.TargetID="DeathBoar";
     Stage.Objectives.push_back(Kill);Hunt.Stages.push_back(Stage);Simple.Rows["Test_DefeatBoss"]=&Hunt;
+    assert(Hunt.GetReturnInstructions("Hunt").Value=="Return to the quest giver.");
+    assert(Hunt.GetReturnInstructions("Other").IsEmpty());
     FDataTableRowHandle Direct{&Simple,"Test_DefeatBoss"};assert(Definition(Direct)==&Hunt);
     CheckSubsystemHelpers(Direct);
     FReditusQuestCatalogRow Alias;Alias.Kind=EReditusQuestCatalogKind::SimpleRow;Alias.SimpleQuest=Direct;

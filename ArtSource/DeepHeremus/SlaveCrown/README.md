@@ -17,7 +17,7 @@ With the Deep Heremus camera, positive X moves right and positive Y moves toward
 
 For an NPC that uses Pixel 2D animation, leave **PaperZDAnimation → Anim Instance Class** empty and keep the existing **Pixel2D → Sprite Anim Instance**. This preserves its current artwork and animation logic.
 
-The 42 original walkers in Deep Heremus keep their actor identities and patrols. `EnemyNPC1_2` uses the new enemy row at the Rose Viaduct. Four walkers keep their other encounters and 37 have no battle assigned. The original overworld animation asset remains available for other maps.
+The 42 original walkers in Deep Heremus keep their actor identities and patrols. The yard lookout `EnemyNPC1_2` uses the [Last Span highway scene](../HighwayStage/README.md). The original overworld animation asset remains available for other maps.
 
 ## Battle
 
@@ -28,7 +28,7 @@ In the Content Browser, open `/Game/TurnBasedJRPGTemplate/Animations/2DAnimation
 | Unit variable | PaperZD sequence | What plays |
 | --- | --- | --- |
 | At rest | Idle | Looping idle |
-| `isMovingForward` or `StepForward` | Advance | Idle loop while the battle system moves the unit |
+| `isMovingForward` or `StepForward` | Advance | Eight-frame run at 20 fps while advancing to firing range |
 | `RangedAttack` | Shoot | One attack with the BackBlast notify at 0.30 seconds |
 | `E_EnemySkillsAttackAnimations` set to `Throw` | Skill | The shooting artwork on a separate sequence with no attack notify |
 | `IsHit` | Hit | Hit reaction |
@@ -36,8 +36,10 @@ In the Content Browser, open `/Game/TurnBasedJRPGTemplate/Animations/2DAnimation
 | `IsDefending` | Guard | Same still pose, with its own sequence |
 | `IsDead?` | Die | All 11 frames. The Collapse notify calls `OnDied` on the final frame. |
 
-The four source flipbooks are in `/Game/Flipbooks/EnemyNpcFlipbooks/SideViewBattler/DeepHeremus/SlaveCrownBazooka` under the `F_SlaveCultist` prefix.
+The battle flipbooks are in `/Game/Flipbooks/EnemyNpcFlipbooks/SideViewBattler/DeepHeremus/SlaveCrownBazooka`. The PaperZD sequence `AZ_SlaveCrownRediitAdvance` uses `Run/F_SlaveCultistRun`. Edit [the layered Aseprite source](Run/SlaveCultistRun.aseprite) and export eight 128 × 128 frames in one horizontal strip to [SlaveCultistRun.png](Run/SlaveCultistRun.png).
 
 The only assigned action is a regular ranged attack using `DT_Projectiles → BP_BazookaProjectile`. The unit advances to the target's `RangedAttackerLocation`, fires once and returns to formation.
+
+The Last Span encounter faces the opposite direction from Rose Viaduct. For stages tagged `SkyroadStage`, the ATB component turns outward-facing attack markers toward the opposing side when the fight starts or a unit joins. The starting slots and the distances set on each target remain unchanged.
 
 To give this enemy a special skill later, add the skill to the enemy row and have its battle logic set `E_EnemySkillsAttackAnimations` to `Throw` during the action, then reset it to `NoSkill`. Replace the flipbook on `AZ_SlaveCrownRediitSkill` to change only that animation. Keep damage and projectile spawning in the battle logic so the attack lands once.

@@ -1,8 +1,10 @@
 #include "ReditusMovementPrompt.h"
+#include "RediitRoomView.h"
 #include "ReditusPartyRosterView.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "ReditusTutorialPrivate.h"
 #include "../Overworld/ReditusFieldRules.h"
+#include "../Overworld/ReditusDialoguePatrol.h"
 #include "../Overworld/ReditusOverworldEncounterComponent.h"
 #include "AIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
@@ -366,7 +368,7 @@ bool FReditusFieldLesson::Advance(bool bGamepad, float Delta)
     using namespace ReditusField;
     auto* PC=Controller.Get();
     if (!PC || (Step!=EStep::AwaitControl && !PC->GetPawn())) return false;
-    if (!InField(PC) || (!bHolding && PC->IsMoveInputIgnored()))
+    if (UReditusDialoguePatrol::IsHeld(PC->GetWorld()) || !InField(PC) || (!bHolding && PC->IsMoveInputIgnored()))
     {
         if (Prompt.IsValid()) Prompt->SetVisibility(ESlateVisibility::Collapsed);
         Displayed=NAME_None;
@@ -833,7 +835,11 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
         BoundFieldInput=Input;
         MarkedLeader.Reset();
         const FString LevelName=UGameplayStatics::GetCurrentLevelName(World,true);
-        bCheckCampDeparture=LevelName==TEXT("RediitCamp");
+        const bool bCampV2=LevelName==TEXT("RediitCampV2") || LevelName==TEXT("NewRediitCampV2");
+        bCheckCampDeparture=LevelName==TEXT("RediitCamp") || bCampV2;
+        CampRoomView.Reset();
+        if (bCampV2 || LevelName==TEXT("RediitCampOverlook"))
+            CampRoomView=MakeShared<FRediitRoomView>(PC);
         TravelCheck=LevelName==TEXT("DeepHeremus") ? ETravelCheck::Approach :
             LevelName==TEXT("SilkHollowCamp") ? ETravelCheck::Inside : ETravelCheck::Restore;
         if (LevelName==TEXT("BanditCave") && !CaveProgress)
@@ -869,6 +875,12 @@ void UReditusMovementPromptSubsystem::TickField(UWorld* World, ELevelTick TickTy
     if (TravelCheck!=ETravelCheck::Done && InField(PC) &&
         CheckShelterTravel(PC,TravelCheck==ETravelCheck::Approach,TravelCheck==ETravelCheck::Inside))
         TravelCheck=ETravelCheck::Done;
+    if (CampRoomView.IsValid())
+    {
+        if (CampRoomView->Controller.Get()!=PC) CampRoomView.Reset();
+        else CampRoomView->Tick(PC->GetPawn(), PC->bCinematicMode || Flag(PC,TEXT("IsSequence")) ||
+            Mode(PC,TEXT("gameState"))!=0, DeltaSeconds);
+    }
     if (bCheckCampDeparture && InField(PC))
     {
         bCheckCampDeparture=false;

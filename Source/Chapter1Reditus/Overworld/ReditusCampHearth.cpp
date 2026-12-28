@@ -1,6 +1,7 @@
 #include "ReditusCampHearth.h"
 #include "ReditusQuestCatalog.h"
 #include "ReditusQuestSubsystem.h"
+#include "ReditusSequenceSkip.h"
 #include "ReditusStoryQuestLibrary.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -20,11 +21,16 @@
 #include "Engine/GameInstance.h"
 #include "UObject/StructOnScope.h"
 #include "LevelSequence.h"
+#include "MovieScene.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundBase.h"
+#include "Kismet/GameplayStatics.h"
 #include "LevelSequenceActor.h"
 #include "LevelSequencePlayer.h"
 #include "DialogueUserWidget.h"
 #include "Blueprint/UserWidget.h"
 #include "Engine/LevelScriptActor.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Framework/Application/SlateApplication.h"
 
 namespace
@@ -106,6 +112,19 @@ void UReditusCampStoryLibrary::CompleteDeepHeremusIntro(APlayerController* Contr
 {
     if (auto* State=Progress(Controller))
     {
+        auto* Script=Controller->GetWorld()->GetLevelScriptActor();
+        if (!Script || !Script->Tags.Contains(TEXT("ReachTheCavePlaying")) || State->bIntroComplete) return;
+        // Use the same transfer as the Deep Heremus east/west door. ChangeMap saves
+        // the controller and restores its roster in the new world before the briefing.
+        auto* GI=Controller->GetGameInstance();
+        auto* Change=GI ? GI->FindFunction(TEXT("ChangeMap")) : nullptr;
+        auto* Level=Change ? FindFProperty<FNameProperty>(Change,TEXT("LevelName")) : nullptr;
+        auto* Door=GI ? FindFProperty<FNameProperty>(GI->GetClass(),TEXT(" Door ID")) : nullptr;
+        if (!Level || !Door)
+        {
+            UE_LOG(LogTemp,Error,TEXT("Shelter: missing game instance ChangeMap or door ID"));
+            return;
+        }
         State->bIntroComplete=true;
         // DemoDialogueWidget resumes any valid battle sequence after a line.
         // Retire this specific player so subsequent conversations cannot restart
@@ -119,7 +138,13 @@ void UReditusCampStoryLibrary::CompleteDeepHeremusIntro(APlayerController* Contr
             if (Played && Played->GetSequence() && Played->GetSequence()->GetFName()==TEXT("ReachTheCave"))
                 Current->SetObjectPropertyValue_InContainer(Battle,nullptr);
         }
-        UE_LOG(LogTemp,Display,TEXT("Deep Heremus: ReachTheCave completed"));
+        Door->SetPropertyValue_InContainer(GI,TEXT("DeepHeremus"));
+        FStructOnScope Args(Change);
+        Level->SetPropertyValue_InContainer(Args.GetStructMemory(),TEXT("SilkHollowCamp"));
+        if (auto* Camera=Controller->PlayerCameraManager)
+            Camera->SetManualCameraFade(1.f,FLinearColor::Black,false);
+        UE_LOG(LogTemp,Display,TEXT("Deep Heremus: ReachTheCave completed, entering SilkHollowCamp"));
+        GI->ProcessEvent(Change,Args.GetStructMemory());
     }
 }
 
@@ -132,10 +157,17 @@ bool AReditusCampHearth::SendAirloft()
     const FName Drone(TEXT("Airloft"));
     if (!State || !Active || !All || State->bReunited) return false;
     if (State->bSolo) return true;
-    if (!All->Contains(Drone) || !HasMember(PC,TEXT("PlayerUnitDataID"),Drone)) return false;
+    // Editor map starts and older saves can reach the camp without the drone.
+    // Remember the real roster first so this story-only loan ends at the reunion.
+    const TArray<FName> OriginalRoster=*All;
     if (!PC->FindFunction(TEXT("TemporarilyRemovePartyMember")) || !PC->FindFunction(TEXT("RestoreDepartedPartyMember"))) return false;
+    if (!All->Contains(Drone) || !HasMember(PC,TEXT("PlayerUnitDataID"),Drone))
+    {
+        if (!PartyEvent(PC,TEXT("UnlockCharacterID"),Drone) ||
+            !All->Contains(Drone) || !HasMember(PC,TEXT("PlayerUnitDataID"),Drone)) return false;
+    }
     State->Active=*Active;
-    State->Unlocked=*All;
+    State->Unlocked=OriginalRoster;
     State->StayingBehind.Reset();
     TArray<FName> Before=*All;
     for (FName ID : *Active) Before.AddUnique(ID);
@@ -178,7 +210,8 @@ bool AReditusCampHearth::RejoinParty()
             PartyEvent(PC,TEXT("RestoreDepartedPartyMember"),ID);
         if (!HasMember(PC,TEXT("PlayerUnitDataID"),ID)) return false;
     }
-    for (FName ID : *All) State->Unlocked.AddUnique(ID);
+    for (FName ID : *All)
+        if (ID!=TEXT("Airloft")) State->Unlocked.AddUnique(ID);
     *Active=State->Active;
     *All=State->Unlocked;
     State->Active.Reset();
@@ -233,15 +266,20 @@ void AReditusCampHearth::InitializeCamp()
         auto* State=Progress(PC);
         if (!State) return;
         State->bIntroComplete=true;
-        if (Status==1) UReditusStoryQuestLibrary::AddStoryQuest(this,Quest);
         SetCampCast(!State->bReunited,false);
-        if (!State->bSolo && !State->bReunited && !HasCampFuel() && HasMember(PC,TEXT("PlayerUnitDataID"),TEXT("Airloft")))
+        if (!State->bSolo && !State->bReunited && !HasCampFuel())
         {
-            SetStoryInput(true);
-            Phase=EPhase::Instructions;
-            PC->GetPawn()->SetActorHiddenInGame(true);
-            SetCampCast(true,true);
-            if (!OpenDialogue(Briefing)) AdvanceStory();
+            if (Status==1)
+            {
+                SetStoryInput(true);
+                if (!StartCampSequence(true))
+                    UE_LOG(LogTemp,Error,TEXT("Shelter: could not start arrival sequence"));
+            }
+            else if (Status==2 || Status==3)
+            {
+                // The old version could save an active quest before deploying Airloft.
+                SendAirloft();
+            }
         }
     }
     Refresh();
@@ -490,6 +528,7 @@ TSharedPtr<SWidget> AReditusCampHearth::MakeMessage(const FText& Text, float Bot
 void AReditusCampHearth::EndPlay(const EEndPlayReason::Type Reason)
 {
     GetWorldTimerManager().ClearTimer(StartTimer);
+    FadeCampSound();
     if (Player) Player->OnFinished.RemoveAll(this);
     if (Conversation) Conversation->RemoveFromParent();
     SetStoryInput(false);
@@ -571,12 +610,13 @@ void AReditusCampHearth::ConfirmFuel(APlayerController* PC)
     if (Conversation) Conversation->SetVisibility(ESlateVisibility::Collapsed);
 }
 
-bool AReditusCampHearth::StartCampSequence()
+bool AReditusCampHearth::StartCampSequence(bool bArrival)
 {
     auto* PC=GetWorld()->GetFirstPlayerController();
     auto* Inventory=CampInventory(PC);
-    if (!Inventory || !PC->GetPawn() || !CampSequence || !CampConversation || !DialogueClass
-        || (!HasCampFuel() && Inventory->FindRef(Item)<Required))
+    auto* Sequence = bArrival ? ArrivalSequence : CampSequence;
+    if (!PC || !PC->GetPawn() || !Sequence || !(bArrival ? Briefing : CampConversation) || !DialogueClass
+        || (!bArrival && (!Inventory || (!HasCampFuel() && Inventory->FindRef(Item)<Required))))
     {
         SetStoryInput(false);
         return false;
@@ -586,7 +626,8 @@ bool AReditusCampHearth::StartCampSequence()
     auto* Play = PC->FindFunction(TEXT("PlayLevelSequence"));
     auto* SequenceActor = Play ? FindFProperty<FObjectPropertyBase>(Play, TEXT("LevelSequenceActor")) : nullptr;
     auto* Finish = Play ? FindFProperty<FDelegateProperty>(Play, TEXT("EventOnFinished")) : nullptr;
-    if (!SequenceActor || !Finish || !PC->FindFunction(TEXT("SequenceFinished")))
+    auto* AllowSkip = Play ? FindFProperty<FBoolProperty>(Play, TEXT("AllowSkip")) : nullptr;
+    if (!SequenceActor || !Finish || !AllowSkip || !PC->FindFunction(TEXT("SequenceFinished")))
     {
         UE_LOG(LogTemp, Error, TEXT("Shelter: expected JRPG controller level sequence events"));
         SetStoryInput(false);
@@ -595,9 +636,9 @@ bool AReditusCampHearth::StartCampSequence()
     ALevelSequenceActor* Actor = nullptr;
     FMovieSceneSequencePlaybackSettings Settings;
     Settings.bRestoreState = true;
-    Player = ULevelSequencePlayer::CreateLevelSequencePlayer(GetWorld(), CampSequence, Settings, Actor);
+    Player = ULevelSequencePlayer::CreateLevelSequencePlayer(GetWorld(), Sequence, Settings, Actor);
     if (!Player || !Actor || !Actor->IsA(SequenceActor->PropertyClass)
-        || (!HasCampFuel() && !UReditusStoryQuestLibrary::DeliverStoryQuest(this, Quest, false)))
+        || (!bArrival && !HasCampFuel() && !UReditusStoryQuestLibrary::DeliverStoryQuest(this, Quest, false)))
     {
         if (Actor) Actor->Destroy();
         Player = nullptr;
@@ -605,12 +646,37 @@ bool AReditusCampHearth::StartCampSequence()
         Refresh();
         return false;
     }
-    Phase = EPhase::Lighting;
+    bArriving=bArrival;
+    Phase = EPhase::Opening;
     SetActorTickEnabled(true);
-    SetCampCast(true, true);
-    // Zero-initialized pins leave TeleportPlayer, DontPlay, AllowSkip and
-    // Don't Hide Explore Widget off, as on the local story sequences.
+    // The same D-number markers visible to the writer in Sequencer drive
+    // the reader-paced cuts. Use the sequence tick resolution in cooked builds.
+    DialogueStarts.Reset();
+    LastCampLine = INDEX_NONE;
+    bFireLit = bInVision = false;
+    const auto* Scene = Sequence->GetMovieScene();
+    DialogueEnd = Player->GetEndTime().AsSeconds();
+    for (const auto& Mark : Scene->GetMarkedFrames())
+    {
+        const float Time = Scene->GetTickResolution().AsSeconds(Mark.FrameNumber);
+        if (Mark.Label == TEXT("Outro")) DialogueEnd = Time;
+        else if (Mark.Label.StartsWith(TEXT("D")) && Mark.Label.Mid(1).IsNumeric())
+            DialogueStarts.Add(FCString::Atoi(*Mark.Label.Mid(1)), Time);
+    }
+    if (DialogueStarts.Contains(1))
+    {
+        SetCampCast(false, false);
+        PC->GetPawn()->SetActorHiddenInGame(true);
+        Display(false);
+        if (!bArrival && CampTheme) Score = UGameplayStatics::CreateSound2D(this, CampTheme);
+        if (CampWind) Storm = UGameplayStatics::CreateSound2D(this, CampWind);
+        if (Score) Score->FadeIn(2.4f, .18f);
+        if (Storm) Storm->FadeIn(1.3f, .12f);
+    }
+    else SetCampCast(true, true);
+    // Both shelter scenes use the controller's normal finish callback on skip.
     FStructOnScope Args(Play);
+    AllowSkip->SetPropertyValue_InContainer(Args.GetStructMemory(), bArrival ? bAllowArrivalSkip : bAllowCampSkip);
     SequenceActor->SetObjectPropertyValue_InContainer(Args.GetStructMemory(), Actor);
     Finish->ContainerPtrToValuePtr<FScriptDelegate>(Args.GetStructMemory())->BindUFunction(
         this, GET_FUNCTION_NAME_CHECKED(AReditusCampHearth, FinishScene));
@@ -642,56 +708,135 @@ void AReditusCampHearth::AdvanceStory()
         else SetStoryInput(false);
         return;
     }
-    if (Phase==EPhase::Lighting && Player && Player->GetCurrentTime().AsSeconds()>=IgnitionTime)
+    const bool Marked = DialogueStarts.Contains(1);
+    if (Phase==EPhase::Opening && Player &&
+        Player->GetCurrentTime().AsSeconds() >= (Marked ? DialogueStarts.FindRef(1) : IgnitionTime))
     {
-        LightCampfire();
-        Player->Pause();
+        if (!Marked) { if (!bArriving) LightCampfire(); Player->Pause(); }
         Phase=EPhase::Talking;
-        if (!OpenDialogue(CampConversation))
+        if (!OpenDialogue(bArriving ? Briefing : CampConversation))
         {
             UE_LOG(LogTemp,Error,TEXT("Shelter: failed to open camp dialogue"));
-            Phase=EPhase::Ending;
-            Player->Play();
+            if (bArriving)
+            {
+                // Return control without awarding a quest the player never heard about.
+                Phase=EPhase::Free;
+                FadeCampSound();
+                if (DialogueEnd < Player->GetEndTime().AsSeconds())
+                    Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(DialogueEnd,EUpdatePositionMethod::Jump));
+                Player->Play();
+                return;
+            }
         }
     }
-    else if ((Phase==EPhase::Talking || Phase==EPhase::Instructions) && (!Conversation || !Conversation->IsInViewport()))
+    if (Phase==EPhase::Talking && Marked && Player && Conversation && Conversation->IsInViewport())
+    {
+        FollowCampLine();
+        return;
+    }
+    if (Phase==EPhase::Talking && (!Conversation || !Conversation->IsInViewport()))
     {
         Conversation=nullptr;
-        if (Phase==EPhase::Talking)
+        Phase=EPhase::Ending;
+        if (Marked)
         {
-            Phase=EPhase::Ending;
-            Player->Play();
+            if (!bArriving && !bFireLit) LightCampfire();
+            FadeCampSound();
+            if (DialogueEnd < Player->GetEndTime().AsSeconds())
+                Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(DialogueEnd,EUpdatePositionMethod::Jump));
         }
-        else
+        Player->Play();
+    }
+}
+
+void AReditusCampHearth::FadeCampSound()
+{
+    if (IsValid(Score)) Score->FadeOut(2.4f, 0.f);
+    if (IsValid(Storm)) Storm->FadeOut(2.f, 0.f);
+    Score = Storm = nullptr;
+}
+
+void AReditusCampHearth::FollowCampLine()
+{
+    // DemoDialogueWidget exposes its current dialogue node in Blueprint.
+    const auto* Property = FindFProperty<FStructProperty>(Conversation->GetClass(), TEXT("CurrentNode"));
+    const auto* Node = Property && Property->Struct == FDialogueNode::StaticStruct()
+        ? Property->ContainerPtrToValuePtr<FDialogueNode>(Conversation) : nullptr;
+    const int32 Line = Node && DialogueStarts.Contains(Node->id) ? Node->id : FMath::Max(LastCampLine, 1);
+    const float Start = DialogueStarts.FindRef(Line);
+    float Stop = DialogueEnd;
+    for (const auto& Cue : DialogueStarts)
+        if (Cue.Value > Start) Stop = FMath::Min(Stop, Cue.Value);
+    // A reader pausing before a cut should see the actors, never a held fade.
+    if (!bArriving && (Line == 13 || Line == 20)) Stop = FMath::Max(Start + .1f, Stop - 1.5f);
+    const float Now = Player->GetCurrentTime().AsSeconds();
+    if (LastCampLine != Line)
+    {
+        // Skip only the tail of a reading hold. Keep the score playing across seeks.
+        if (Now < Start || Now >= Stop)
+            Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(Start, EUpdatePositionMethod::Jump));
+        if (!Player->IsPlaying()) Player->Play();
+        LastCampLine = Line;
+        const bool Vision = !bArriving && Line >= 14 && Line <= 20;
+        if (Vision != bInVision)
         {
-            Phase=EPhase::Free;
-            SetCampCast(true,false);
-            if (auto* PC=GetWorld()->GetFirstPlayerController())
-                if (PC->GetPawn()) PC->GetPawn()->SetActorHiddenInGame(false);
-            if (!SendAirloft()) UE_LOG(LogTemp,Warning,TEXT("Shelter: Airloft not in current roster"));
-            SetStoryInput(false);
-            Refresh();
+            bInVision = Vision;
+            if (IsValid(Score)) Score->AdjustVolume(1.7f, Vision ? .44f : .13f);
+            if (IsValid(Storm)) Storm->AdjustVolume(1.5f, Vision ? .015f : .15f);
         }
     }
+    else if (Player->IsPlaying() && Now >= Stop - .09f)
+    {
+        Player->Pause();
+        if (Now >= Stop) Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(Stop - .07f, EUpdatePositionMethod::Jump));
+    }
+    if (!bArriving && !bFireLit && Player->GetCurrentTime().AsSeconds() >= IgnitionTime)
+        bFireLit = LightCampfire();
 }
 
 void AReditusCampHearth::FinishScene()
 {
     auto* PC=GetWorld()->GetFirstPlayerController();
     if (Phase == EPhase::Free) return;
+    FadeCampSound();
+    auto* Skip = GetGameInstance()->GetSubsystem<UReditusSequenceSkipSubsystem>();
+    if (Skip && Skip->IsCompletingSkipFor(Player))
+    {
+        // An intentional skip can finish before the first line or while dialogue is paused.
+        if (IsValid(Conversation) && Conversation->IsInViewport()) Conversation->RemoveFromParent();
+        Conversation = nullptr;
+        Phase = EPhase::Ending;
+    }
     if (Player) Player->OnFinished.RemoveAll(this);
     Player=nullptr;
     if (PC && PC->GetPawn()) PC->GetPawn()->SetActorHiddenInGame(false);
     auto* State=Progress(PC);
-    const bool Done=State && RejoinParty();
-    if (Done) State->bReunited=true;
+    bool Done=false;
+    const bool Arrival=bArriving;
+    bArriving=false;
+    if (Arrival)
+    {
+        // Do not grant Fire for the Night on map load, on the first line, or while
+        // the last line is still on screen. The sequence owns its closing beat.
+        if (State && Phase==EPhase::Ending && SendAirloft())
+        {
+            Done=UReditusStoryQuestLibrary::AddStoryQuest(this,Quest);
+            if (!Done) RejoinParty();
+        }
+        UE_LOG(LogTemp,Display,TEXT("Shelter: arrival finished, fuel quest started=%d"),Done);
+    }
+    else
+    {
+        Done=State && RejoinParty();
+        if (Done) State->bReunited=true;
+    }
     if (PC && PC->GetPawn())
     {
         // Restoring the leader can replace the possessed Airloft pawn.
         PC->GetPawn()->SetActorHiddenInGame(false);
         PC->SetViewTarget(PC->GetPawn());
     }
-    SetCampCast(!Done,false);
+    SetCampCast(Arrival || !Done,false);
     SetStoryInput(false);
     Phase=EPhase::Free;
     Refresh();
@@ -700,11 +845,10 @@ void AReditusCampHearth::FinishScene()
         if (auto* Finished = PC->FindFunction(TEXT("SequenceFinished")))
         {
             FStructOnScope Args(Finished);
-            // The controller restores input and the HUD. Only autosave a completed reunion.
+            // The controller restores input and the HUD. Only autosave a completed transition.
             if (auto* NoSave = FindFProperty<FBoolProperty>(Finished, TEXT("NoAutosave")))
                 NoSave->SetPropertyValue_InContainer(Args.GetStructMemory(), !Done);
             PC->ProcessEvent(Finished, Args.GetStructMemory());
         }
     }
 }
-

@@ -316,6 +316,23 @@ namespace
         return Field ? Field->GetObjectPropertyValue_InContainer(Object) : nullptr;
     }
 
+    // On Last Span the whole stage faces the other way. The sprite turns with it,
+    // but the original attack arm still points down the default world X axis.
+    // Turn only the approach markers. Their distances and unit spawns stay authored.
+    void FaceHighwayAttackMarkers(AActor* Controller, AActor* Unit)
+    {
+        const auto* Scene=Cast<AActor>(ReadObject(Controller,TEXT("currentBattle")));
+        if (!IsValid(Scene) || !Scene->ActorHasTag(TEXT("SkyroadStage")) || !IsValid(Unit)) return;
+        auto* Arm=Cast<USceneComponent>(ReadObject(Unit,TEXT("AttackerLocationSpringArm")));
+        const auto* Marker=Cast<USceneComponent>(ReadObject(Unit,TEXT("RangedAttackerLocation")));
+        if (!Arm || !Marker) return;
+        const FVector Inward=Scene->GetActorForwardVector()*(IsLegacyPlayer(Unit) ? -1.f : 1.f);
+        const FVector Offset=Marker->GetComponentLocation()-Unit->GetActorLocation();
+        if (FVector::DotProduct(Offset,Inward)<-KINDA_SMALL_NUMBER)
+            Arm->AddWorldRotation(FRotator(0.f,180.f,0.f));
+    }
+
+
     // The encounter spawns all active party members, including allies knocked
     // out in the field. They never get a turn or a new death notification.
     // Register those KOs before combat so the last living ally can end the
@@ -734,6 +751,7 @@ bool UReditusATBComponent::RegisterUnit(AActor* Unit,float FallbackSpeed)
     const double UnitSpeed=bReadLiveSpeed ? ReadNumber(Unit,SpeedProperty,FallbackSpeed) : FallbackSpeed;
     if (!Scheduler->Add(Identity,UnitSpeed,Tuning.InitialGauge)) return false;
     UnitIDs.Add(Unit,Identity);
+    if (bRunning) FaceHighwayAttackMarkers(GetOwner(),Unit);
     if (!IsLegacyPlayer(Unit))
     {
         if (bRunning)
@@ -828,6 +846,7 @@ bool UReditusATBComponent::StartATB()
             if (!Enemy && UnitAlive(Pair.Key)) Enemy=Pair.Key;
         }
         else if (UnitAlive(Pair.Key)) OpeningParty.Add(Pair.Key);
+    for (const auto& Pair : UnitIDs) FaceHighwayAttackMarkers(GetOwner(),Pair.Key);
     if (bRemoveUnitsWithZeroHP) RegisterOpeningKnockouts(GetOwner());
     bRunning=true; PulseElapsed=0.0;
     if (Enemy) AReditusWebTrap::BeginEncounter(GetOwner(),Enemy,OpeningParty);

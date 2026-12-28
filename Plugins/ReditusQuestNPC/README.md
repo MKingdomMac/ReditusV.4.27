@@ -63,7 +63,7 @@ For example, the girl by the well in Rediit Camp uses `GirlByTheWellNegativeResp
 
 ### Pimp Out My Droid
 
-The placed `PimpOutMyDroid` actor uses `DT_QuestNPCs` → `TechEnthusiast` and the `TechEnthusiast` dialogue tree. The tree uses quest conditions for the offer, reminder, hand-in, and invitation. The quest requires and consumes four `DroidSparePart` items and awards 15 gold. After the exchange, the **Reditus Dialogue Particle Effect** targets the tagged mech in camp. **Come fight with us** uses **Reditus NPC Action → Recruit** and the `TechEnthusiastMech` row in `DT_PartyMembers`. It joins the active party when there is room and goes to the reserves when the party is full. Its starting combat setup comes from Hacked Harrier. Edit `TechEnthusiastMech` to tune the droid independently.
+The placed `PimpOutMyDroid` actor uses `DT_QuestNPCs` → `TechEnthusiast` and the `TechEnthusiast` dialogue tree. The tree uses quest conditions for the offer, reminder, hand-in, and invitation. The quest requires and consumes three `DroidSparePart` items and awards 15 gold. After the exchange, the **Reditus Dialogue Particle Effect** targets the tagged mech in camp. **Come fight with us** uses **Reditus NPC Action → Recruit** and the `TechEnthusiastMech` row in `DT_PartyMembers`. It joins the active party when there is room and goes to the reserves when the party is full. Its starting combat setup comes from Hacked Harrier. Edit `TechEnthusiastMech` to tune the droid independently.
 
 ### Heremus Rose
 

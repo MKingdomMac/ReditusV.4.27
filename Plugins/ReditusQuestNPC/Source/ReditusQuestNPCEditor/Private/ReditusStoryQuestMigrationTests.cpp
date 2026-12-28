@@ -68,11 +68,24 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
         auto* Description=FindFProperty<FTextProperty>(Class,TEXT("description"));
         auto* MainFlag=FindFProperty<FBoolProperty>(Class,TEXT("IsMainQuest"));
         auto* Goal=FindFProperty<FIntProperty>(Class,TEXT("steps"));
-        TestEqual(TEXT("Title preserved"),Definition->Title.ToString(),Title->GetPropertyValue_InContainer(CDO).ToString());
-        TestEqual(TEXT("Description preserved"),Definition->Description.ToString(),Description->GetPropertyValue_InContainer(CDO).ToString());
+        if (!TestTrue(TEXT("Each migrated quest has a first objective"),Definition->Stages.Num() && Definition->Stages[0].Objectives.Num())) return false;
+        const auto& First=Definition->Stages[0].Objectives[0];
+        if (Row.Quest.RowName==TEXT("Story_MainQuests_DeepHeremus_CollectFireWood"))
+        {
+            // Deep Heremus replaced the original single scripted step with a salvage collection.
+            TestEqual(TEXT("Current campfire quest"),Definition->Title.ToString(),FString(TEXT("A Fire for the Night")));
+            TestTrue(TEXT("Current instructions explain the return to the cave"),Definition->Description.ToString().Contains(TEXT("seven finds back to the cave")));
+            TestTrue(TEXT("Salvage searches update the story counter"),First.Kind==EReditusQuestObjectiveKind::Custom && First.TargetID==Row.Quest.RowName);
+            TestEqual(TEXT("Seven finds needed for the fire"),First.RequiredCount,7);
+        }
+        else
+        {
+            TestEqual(TEXT("Title preserved"),Definition->Title.ToString(),Title->GetPropertyValue_InContainer(CDO).ToString());
+            TestEqual(TEXT("Description preserved"),Definition->Description.ToString(),Description->GetPropertyValue_InContainer(CDO).ToString());
+            TestEqual(TEXT("Goal preserved"),First.RequiredCount,Goal->GetPropertyValue_InContainer(CDO));
+        }
         TestEqual(TEXT("Category preserved"),Definition->IsMainQuest,MainFlag->GetPropertyValue_InContainer(CDO));
         if (Definition->IsMainQuest) ++Main;
-        TestEqual(TEXT("Goal preserved"),Definition->Stages[0].Objectives[0].RequiredCount,Goal->GetPropertyValue_InContainer(CDO));
         for (const auto& Stage:Definition->Stages) for (const auto& Task:Stage.Objectives)
             if (Task.Kind==EReditusQuestObjectiveKind::CollectItem)
             {
@@ -81,16 +94,32 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
                 TestEqual(TEXT("Collection has one hand-in requirement"),Definition->TurnInItems.Num(),1);
                 if (Definition->TurnInItems.Num()) TestEqual(TEXT("Collection has the original hand-in count"),Definition->TurnInItems[0].Amount,Task.RequiredCount);
             }
-        ItemRewards+=Definition->Rewards.Items.Num();
+        if (Row.Quest.RowName==TEXT("Story_CampSideQuests_HeremusRose"))
+        {
+            TestTrue(TEXT("Theresa asks for a desert rose"),First.Kind==EReditusQuestObjectiveKind::CollectItem && First.ItemRow.RowName==TEXT("DesertRose"));
+            TestTrue(TEXT("Theresa rewards her ribbon"),Definition->Rewards.Items.Num()==1 && Definition->Rewards.Items[0].ItemRow.RowName==TEXT("TheresasRibbon"));
+        }
+        for (const auto& Item:Definition->Rewards.Items)
+        {
+            TestTrue(TEXT("Reward resolves to a real item"),Item.ItemRow.DataTable && Item.ItemRow.DataTable->GetRowMap().Contains(Item.ItemRow.RowName) && Item.Amount>0);
+            ++ItemRewards;
+        }
         TestFalse(TEXT("Distinct classes retain distinct catalog identities"),Identities.Contains(Row.Quest.RowName.ToString()));
         Identities.Add(Row.Quest.RowName.ToString());
     }
     TestEqual(TEXT("Nine authored main quests"),Main,9);
-    TestEqual(TEXT("Four saved collection requirements recovered"),Collections,4);
-    TestEqual(TEXT("Fifteen saved reward entries recovered"),ItemRewards,15);
+    TestEqual(TEXT("Four original collections plus the Heremus rose"),Collections,5);
+    TestEqual(TEXT("Authored reward entries"),ItemRewards,16);
     const auto* Row=Mapping->FindRow<FReditusStoryQuestMigrationRow>(TEXT("Story_ItemQuests_PimpOutMyDroidQuest"),TEXT("Test"));
     if (!TestNotNull(TEXT("Multi-step quest with a gold reward"),Row)) return false;
     const auto* Definition=ReditusQuestCatalog::Definition(Row->Quest);
+    if (!TestTrue(TEXT("Droid quest has a collection and a single hand-in"),Definition && Definition->Stages.Num()==1
+        && Definition->Stages[0].Objectives.Num()==1 && Definition->TurnInItems.Num()==1)) return false;
+    const auto& Parts=Definition->Stages[0].Objectives[0];
+    TestTrue(TEXT("Collect and deliver the same droid parts"),Parts.Kind==EReditusQuestObjectiveKind::CollectItem
+        && Parts.ItemRow.RowName==TEXT("DroidSparePart") && Definition->TurnInItems[0].ItemRow==Parts.ItemRow);
+    TestEqual(TEXT("Droid repair needs three parts"),Parts.RequiredCount,3);
+    TestEqual(TEXT("Droid repair takes three parts"),Definition->TurnInItems[0].Amount,3);
     const int32 Reward=Definition->Rewards.Gold;
     UClass* Original=Row->OriginalQuest.LoadSynchronous();
     UClass* ControllerClass=LoadClass<APlayerController>(nullptr,TEXT("/Game/TurnBasedJRPGTemplate/Blueprints/Controllers/BP_JRPGPlayerController.BP_JRPGPlayerController_C"));
@@ -155,6 +184,7 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
     int32 Count=0; bool Found=false;
     UReditusStoryQuestLibrary::GetStoryQuestProgress(Player,Original,Count,Found);
     TestTrue(TEXT("Native progress exists"),Found); TestEqual(TEXT("Only two owned parts count"),Count,2);
+    TestEqual(TEXT("Two parts leave the droid quest in progress"),Invoke(TEXT("GetQuestStatus")),uint8(2));
     TStrongObjectPtr<USaveGame> Save(NewObject<USaveGame>(GetTransientPackage(),SaveClass));
     TestTrue(TEXT("Write into the existing save class"),UReditusStoryQuestLibrary::WriteStoryQuestSave(Player,Save.Get()));
     TArray<uint8> Bytes; TestTrue(TEXT("Actual save archive serializes the native quest struct"),UGameplayStatics::SaveGameToMemory(Save.Get(),Bytes));
@@ -174,7 +204,7 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Older class-based saves import"),UReditusStoryQuestLibrary::ReadStoryQuestSave(Player,Legacy.Get()));
     UReditusStoryQuestLibrary::GetStoryQuestProgress(Player,Original,Count,Found);
     TestEqual(TEXT("Older save progress preserved"),Count,2);
-    Inventory(TEXT("miscItems"),TEXT("DroidSparePart"),Definition->Stages[0].Objectives[0].RequiredCount);
+    Inventory(TEXT("miscItems"),TEXT("DroidSparePart"),3);
     Invoke(TEXT("UpdateQuest"),999);
     TestEqual(TEXT("Ready state through the real Blueprint enum adapter"),Invoke(TEXT("GetQuestStatus")),uint8(3));
     Invoke(TEXT("DeliverQuest"));
@@ -199,16 +229,70 @@ bool FReditusStoryMigrationTest::RunTest(const FString& Parameters)
     System->TurnInDialogueQuest(Evidence->Quest,Player);
     TestEqual(TEXT("Repeated exchange cannot duplicate its weapon"),Owned(TEXT("equipment"),TEXT("WidowMaker")),1);
 
-    for (const auto& Pair:Mapping->GetRowMap())
+    // The first custom task in the registry may belong to a multi-stage quest.
+    // Verify both the homecoming and the robot that gates the camp exit.
+    const auto* Home=Mapping->FindRow<FReditusStoryQuestMigrationRow>(TEXT("Story_MainQuests_AugustusGoesHomeQuestBp"),TEXT("Test"));
+    const auto* Robot=Mapping->FindRow<FReditusStoryQuestMigrationRow>(TEXT("Story_BP_HackRobotQuest"),TEXT("Test"));
+    if (!TestTrue(TEXT("Camp story rows exist"),Home && Robot)) return false;
+    Original=Home->OriginalQuest.LoadSynchronous();
+    Invoke(TEXT("AddQuest"));
+    Invoke(TEXT("UpdateQuest"),1);
+    TestEqual(TEXT("Homecoming is ready after its scripted update"),Invoke(TEXT("GetQuestStatus")),uint8(3));
+    Invoke(TEXT("DeliverQuest"));
+    TestEqual(TEXT("Homecoming completed"),Invoke(TEXT("GetQuestStatus")),uint8(4));
+
+    Original=Robot->OriginalQuest.LoadSynchronous();
+    Invoke(TEXT("AddQuest"));
+    Invoke(TEXT("UpdateQuest"),1);
+    FReditusQuestSnapshot Pending;
+    if (!TestTrue(TEXT("Robot still requires installation"),System->ReadQuest(Robot->Quest,Pending)
+        && Pending.State==EReditusQuestState::Active && Pending.StageID==TEXT("InstallCore"))) return false;
+    const FName Gift(TEXT("GiveBucketOfBoltsCore"));
+    const int32 BeforeCore=Owned(TEXT("usableItems"),TEXT("BucketofBoltsCore"));
+    TestTrue(TEXT("Core handoff"),System->RequestQuestStepAction(Robot->Quest,Gift,Player));
+    System->RequestQuestStepAction(Robot->Quest,Gift,Player);
+    TestEqual(TEXT("One core granted"),Owned(TEXT("usableItems"),TEXT("BucketofBoltsCore")),BeforeCore+1);
+    TestEqual(TEXT("Receiving a core does not finish the quest"),Invoke(TEXT("GetQuestStatus")),uint8(2));
+    const FName Installed(TEXT("Reditus.CampRobot.CoreInstalled"));
+    TestTrue(TEXT("Installation event"),System->ReportQuestEvent(EReditusQuestObjectiveKind::Custom,Installed,Installed));
+    Invoke(TEXT("DeliverQuest"));
+    TestEqual(TEXT("Robot completed after installation"),Invoke(TEXT("GetQuestStatus")),uint8(4));
+
+    // V2 uses the original ten supply records to guard individual gifts. The
+    // side-quest row owns the journal count and the gate checks that same row.
+    System->ResetQuestStateForNewGame();
+    auto CampSave=System->ExportQuestState();
+    CampSave.bCampSuppliesGrouped=true;
+    FText LoadError;
+    if (!TestTrue(TEXT("Load a V2 journal outside the camp"),System->ImportQuestState(CampSave,LoadError))) return false;
+    auto Mount=Home->Quest;
+    Mount.RowName=TEXT("Story_SideQuests_RediitCamp_BP_QuestMountUp");
+    if (!TestTrue(TEXT("Start the camp supply quest"),System->StartQuest(Mount))) return false;
+    FReditusQuestDefinition Supply;
+    TArray<FReditusQuestObjectiveStatus> Tasks;
+    if (!TestTrue(TEXT("One supply objective"),System->GetQuestDetails(Mount,Supply,Pending,Tasks)
+        && Tasks.Num()==1 && Tasks[0].Objective.RequiredCount==10)) return false;
+    TestFalse(TEXT("Mount Up is optional on the journal page"),Supply.IsMainQuest || Pending.IsMainQuest);
+    FReditusQuestMarkerState Marker;
+    TestTrue(TEXT("Side quest marker"),System->GetQuestNPCMarkerState(Mount,Marker) && !Marker.IsMainQuest);
+    int32 Residents=0;
+    for (FName RowName : Mount.DataTable->GetRowNames())
     {
-        const auto& Scripted=*reinterpret_cast<const FReditusStoryQuestMigrationRow*>(Pair.Value);
-        const auto* D=ReditusQuestCatalog::Definition(Scripted.Quest);
-        if (!D || D->Stages[0].Objectives[0].Kind!=EReditusQuestObjectiveKind::Custom) continue;
-        Original=Scripted.OriginalQuest.LoadSynchronous();
-        Invoke(TEXT("AddQuest")); Invoke(TEXT("UpdateQuest"),D->Stages[0].Objectives[0].RequiredCount);
-        TestEqual(TEXT("Actual Blueprint update still advances scripted quests"),Invoke(TEXT("GetQuestStatus")),uint8(3));
-        break;
+        auto Resident=Mount;
+        Resident.RowName=RowName;
+        if (!System->IsCampSupply(Resident)) continue;
+        TestTrue(TEXT("Resident marker shares the side quest title"),System->GetQuestNPCMarkerState(Resident,Marker)
+            && !Marker.IsMainQuest && Marker.Title.EqualTo(Supply.Title));
+        TestTrue(TEXT("Advance the common counter"),UReditusStoryQuestLibrary::UpdateStoryQuest(Player,Mount,1,false,true,true));
+        ++Residents;
+        if (!System->GetQuestDetails(Mount,Supply,Pending,Tasks) || Tasks.Num()!=1)
+        { AddError(TEXT("The shared supply objective was lost")); return false; }
+        TestEqual(TEXT("Count one visit"),Tasks[0].Count,Residents);
+        TestTrue(TEXT("Only the tenth supply completes Mount Up"),Pending.State==(Residents==10
+            ? EReditusQuestState::Completed : EReditusQuestState::Active));
     }
+    TestEqual(TEXT("Ten grouped camp residents"),Residents,10);
+    TestTrue(TEXT("Save grouping for other maps"),System->ExportQuestState().bCampSuppliesGrouped);
     return true;
 }
 #endif

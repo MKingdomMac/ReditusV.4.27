@@ -191,6 +191,7 @@ private:
     TWeakObjectPtr<AActor> TrackedEncounter;
     bool bTrackedAggroBoar=false;
     TSet<TWeakObjectPtr<AActor>> TrackedEncounterUnits;
+    TMap<FName,int32> HouseEntryHealth;
     bool bTrackingEncounter = false;
     bool bStoppedClockForExit = false;
     bool bRetriedOnLevelFleeExit = false;
@@ -248,4 +249,5 @@ private:
     void SynchronizeCommandSelectionEffects(AActor* CommandUnit);
     UFUNCTION() void HandleSelection(AActor* Unit);
     UFUNCTION() void HandleDevice(EReditusHUDInputDevice Device);
+    TFunction<void()> RestorePracticeFrame;
 };

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reditus • Camp exteriors</title>
+<style>
+*{box-sizing:border-box}
+body{background:#151516;color:#f8eddb;margin:0;font:15px/1.45 "Segoe UI",sans-serif}
+main{max-width:min(1536px,calc(164vh - 242px));width:96%;margin:2vh auto 20px}
+header,footer,nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:14px}
+h1{margin:0;font:normal clamp(22px,2vw,34px) Georgia,serif}
+small,.tag,span{font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:#e3be80;font-weight:600}
+small{display:block;letter-spacing:3px;margin-bottom:4px}
+nav{gap:4px}
+button,a{font:inherit;color:#dfd1bd;text-decoration:none;cursor:pointer}
+button{background:#242224;border:1px solid #474243;border-radius:4px;padding:6px 12px}
+button:hover,button[aria-pressed=true]{color:#1e1916;background:#efd097;border-color:#efd097}
+a:hover{text-decoration:underline}
+figure{position:relative;margin:0;aspect-ratio:16/9;overflow:hidden;box-shadow:0 0 0 1px #756247;background:#231f1e;--split:50%}
+img{display:block;width:100%;height:100%;position:absolute;object-fit:contain}
+#old{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+.tag{position:absolute;top:12px;left:12px;background:#171617dc;color:#f9edde;padding:6px 11px;border-radius:3px;font-size:11px}
+#right{left:auto;right:12px}
+#grip{position:absolute;left:var(--split);width:2px;height:100%;background:#ffdfa6;filter:drop-shadow(0 1px 3px #0009);transform:translateX(-1px)}
+#grip:before{content:"‹    ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font:bold 24px/38px Arial;text-align:center;width:38px;border-radius:50%;color:#251e1b;background:#ffdfa6}
+input{position:absolute;inset:0;margin:0;width:100%;height:100%;cursor:ew-resize;opacity:0;touch-action:pan-y}
+figure:focus-within{outline:2px solid #efc77f;outline-offset:4px}
+footer{justify-content:space-between;color:#c4bbb0;margin-top:12px}
+footer span{margin-right:12px;font-size:11px}
+#detail{margin-top:16px;gap:6px;padding-top:12px;border-top:1px solid #443d38}
+#detail span{margin-right:8px}
+#detail button{font-size:14px;padding:5px 10px}
+[hidden]{display:none!important}
+@media(max-width:800px),(max-height:550px){main{max-width:100%;width:95%}button{padding:5px 8px;font-size:13px}header{gap:10px}.tag{font-size:9px;padding:3px 6px;top:6px}footer{font-size:13px}}
+</style>
+<main>
+<header><div><small>Reditus &nbsp; / &nbsp; Rediit Camp V2</small><h1>Camp exteriors</h1></div>
+<nav aria-label="Gameplay comparisons" id="play"></nav></header>
+<figure>
+<img id="fresh" alt="Updated exterior">
+<img id="old" alt="Original exterior">
+<div class="tag" id="left">Before</div><div class="tag" id="right">After</div>
+<div id="grip"></div><input id="split" type="range" min="0" max="100" value="50" aria-label="Proportion of original image">
+</figure>
+<footer><div><span id="mode"></span><b id="info"></b></div><a id="open" target="_blank" rel="noopener">Open full resolution ↗</a></footer>
+<nav id="detail" aria-label="Close-ups"><span>Inspect details</span></nav>
+</main>
+<script>
+const byId=id=>document.getElementById(id),split=byId('split'),grip=byId('grip'),old=byId('old'),fresh=byId('fresh');
+const choices={HomePlay:'Loom house',GearPlay:'Gear house',TowerPlay:'Tower entrance',HallPlay:'Courtyard',House:'Front panels',Roof:'Roof sheets',Tower:'Tower stonework',Top:'Rose window',Priory:'Hall doors'};
+let current;
+function draw(){
+ const n=Number(split.value);
+ document.querySelector('figure').style.setProperty('--split',n+'%');
+ byId('left').hidden=!current.endsWith('Play')||n<11;
+ byId('right').hidden=current.endsWith('Play')&&n>89;
+ split.setAttribute('aria-valuetext',n+'% before, '+(100-n)+'% after');
+}
+function select(id){
+ current=id;
+ const pair=id.endsWith('Play');
+ document.querySelectorAll('button').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.view===id)));
+ fresh.src=id+'.png';fresh.alt=choices[id]+' after the texture update';
+ byId('open').href=fresh.src;
+ old.hidden=split.hidden=grip.hidden=!pair;
+ if(pair){old.src=id+'Before.png';old.alt=choices[id]+' before the texture update'}
+ byId('right').textContent=pair?'After':'Detail';
+ byId('mode').textContent=pair?'Exploration camera':'Inspection camera';
+ byId('info').textContent=pair?'Drag the divider or use the arrow keys.':'Depth of field is off for this close-up.';
+ split.value=50;draw();
+}
+for(const [key,title] of Object.entries(choices)){
+ const b=document.createElement('button');b.textContent=title;b.dataset.view=key;
+ b.onclick=()=>select(key);byId(key.endsWith('Play')?'play':'detail').append(b);
+}
+split.oninput=draw;select('HomePlay');
+</script>
+</html>

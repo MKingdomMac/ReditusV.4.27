@@ -7,6 +7,56 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusCollectionReminderTest,
+    "Reditus.QuestEditor.CollectionReturnInstructions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusCollectionReminderTest::RunTest(const FString& Parameters)
+{
+    FReditusQuestDefinition Quest;
+    auto& Stage = Quest.Stages.AddDefaulted_GetRef();
+    Stage.StageID = TEXT("Find");
+    auto& Task = Stage.Objectives.AddDefaulted_GetRef();
+    Task.Kind = EReditusQuestObjectiveKind::CollectItem;
+    TestFalse(TEXT("Required item"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    TestTrue(TEXT("Collection on another branch"), Quest.GetReturnInstructions(TEXT("Other")).IsEmpty());
+    Task.Optional = true;
+    TestTrue(TEXT("Optional item alone"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    Task.Optional = false;
+    Task.Kind = EReditusQuestObjectiveKind::CollectAnyRecipe;
+    TestFalse(TEXT("Recipe collection"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    Task.Kind = EReditusQuestObjectiveKind::Custom;
+    Quest.TurnInItems.AddDefaulted();
+    TestFalse(TEXT("Custom collection with an item cost"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    Quest.TurnInItems.Reset();
+    Quest.ReturnInstructions = FText::FromString(TEXT("Return to Augustus in the cave."));
+    TestEqual(TEXT("Custom counter with destination"), Quest.GetReturnInstructions(Stage.StageID).ToString(),
+        Quest.ReturnInstructions.ToString());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusHuntReminderTest,
+    "Reditus.QuestEditor.HuntReturnInstructions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReditusHuntReminderTest::RunTest(const FString& Parameters)
+{
+    FReditusQuestDefinition Quest;
+    auto& Stage = Quest.Stages.AddDefaulted_GetRef();
+    Stage.StageID = TEXT("Hunt");
+    auto& Task = Stage.Objectives.AddDefaulted_GetRef();
+    Task.Kind = EReditusQuestObjectiveKind::DefeatEnemy;
+    TestFalse(TEXT("Required hunt shows the return reminder"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    TestTrue(TEXT("Unrelated branch"), Quest.GetReturnInstructions(TEXT("Other")).IsEmpty());
+    Task.Optional = true;
+    TestTrue(TEXT("A bonus kill alone needs no return"), Quest.GetReturnInstructions(Stage.StageID).IsEmpty());
+    Task.Optional = false;
+    Quest.ReturnInstructions = FText::FromString(TEXT("Return to the Watchkeeper."));
+    TestEqual(TEXT("Hunt uses the authored destination"), Quest.GetReturnInstructions(Stage.StageID).ToString(),
+        Quest.ReturnInstructions.ToString());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReditusQuestGraphIntegrationTest,
     "Reditus.QuestEditor.GraphCompileAndDialogueReferences",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

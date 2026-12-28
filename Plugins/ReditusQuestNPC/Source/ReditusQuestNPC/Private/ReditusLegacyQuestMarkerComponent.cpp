@@ -3,6 +3,7 @@
 #include "Components/ChildActorComponent.h"
 #include "Components/WidgetComponent.h"
 #include "Engine/Texture2D.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "MapIconComponent.h"
 #include "MapQuestMarkerLibrary.h"
@@ -39,8 +40,11 @@ void UReditusLegacyQuestMarkerComponent::BeginPlay()
 {
     Super::BeginPlay();
     AActor* Owner = GetOwner();
-    if (!Owner || Owner->FindComponentByClass<UReditusQuestNPCComponent>() ||
-        Owner->FindComponentByClass<UReditusQuestObjectiveComponent>()) return;
+    if (!Owner || Owner->FindComponentByClass<UReditusQuestObjectiveComponent>()) return;
+    // A sequence-only NPC component (Theresa's later rose return) never
+    // starts its own marker refresh. Keep the meeting's styled marker.
+    if (auto* NPC = Owner->FindComponentByClass<UReditusQuestNPCComponent>())
+        if (NPC->BindToOwnerInteraction) return;
     TInlineComponentArray<UMapIconComponent*> Icons(Owner);
     for (auto* Icon : Icons)
     {
@@ -83,7 +87,14 @@ void UReditusLegacyQuestMarkerComponent::UpdateMarker(UMapIconComponent* Icon)
     if (ShowAboveCharacter && Owner)
     {
         FVector Above = Owner->GetActorLocation();
-        if (const auto* Sprite = Owner->FindComponentByClass<UPaperFlipbookComponent>())
+        if (Quest.RowName == TEXT("Story_MainQuests_MeetTheresa") &&
+            Owner->GetWorld()->GetMapName().EndsWith(TEXT("RediitCampV2")) &&
+            !Owner->GetWorld()->GetMapName().EndsWith(TEXT("NewRediitCampV2")))
+        {
+            // Center on the lintel rather than the high minimap socket inside.
+            Above += FVector(64.f, 0.f, 68.f);
+        }
+        else if (const auto* Sprite = Owner->FindComponentByClass<UPaperFlipbookComponent>())
             Above = Sprite->Bounds.Origin + FVector(0, 0, Sprite->Bounds.BoxExtent.Z);
         else
             Above.Z += 64.f;

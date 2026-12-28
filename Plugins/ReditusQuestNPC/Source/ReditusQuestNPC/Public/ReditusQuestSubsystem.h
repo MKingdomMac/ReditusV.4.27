@@ -126,6 +126,7 @@ public:
 
     UFUNCTION(BlueprintCallable, Category="Reditus|New Quests")
     bool ReadQuest(FDataTableRowHandle Quest, FReditusQuestSnapshot& Snapshot);
+    bool IsCampSupply(const FDataTableRowHandle& Row) const;
     UFUNCTION(BlueprintCallable, Category="Reditus|New Quests|Markers")
     bool GetQuestNPCMarkerState(FDataTableRowHandle Quest, FReditusQuestMarkerState& Marker);
 
@@ -206,6 +207,8 @@ private:
     UPROPERTY(Transient) TMap<FString, FReditusQuestDelivery> Deliveries;
     UPROPERTY(Transient) TArray<FDataTableRowHandle> AddedNotices;
     UPROPERTY(Transient) TArray<FDataTableRowHandle> CompletedNotices;
+    // Canonical quest keys. Optional progress while ready must not repeat the reminder.
+    TSet<FString> AnnouncedReturns;
     UPROPERTY(Transient) TArray<FReditusQuestNotification> PendingHUDNotices;
     TWeakObjectPtr<ULevelSequencePlayer> NoticeSequence;
     TWeakObjectPtr<UReditusQuestNotificationsWidget> NotificationView;
@@ -229,5 +232,8 @@ private:
     bool bSubsystemStopped = false;
     bool bFlushing = false;
     bool bImporting = false;
+    bool bCampSuppliesGrouped = false;
+    bool UsesCampSupplyJournal() const;
+    bool IsCampSupplyParent(const FDataTableRowHandle& Row) const;
     bool bApplyingNPCAction = false;
 };

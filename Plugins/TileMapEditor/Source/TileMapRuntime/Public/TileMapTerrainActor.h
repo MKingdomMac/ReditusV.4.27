@@ -611,8 +611,10 @@ public:
 	)
 	bool bGenerateCollision;
 
+	// Keep serialized cell arrays out of Details. Large terrain selections otherwise
+	// allocate a property row and vector children for every cell.
 	UPROPERTY(
-		VisibleAnywhere,
+		BlueprintReadOnly,
 		Category = "Tile Map"
 	)
 	TArray<FIntVector> OccupiedBlocks;
@@ -622,7 +624,6 @@ public:
 	 * exposed upward surface contributes to the continuous-terrain path mask.
 	 */
 	UPROPERTY(
-		VisibleAnywhere,
 		BlueprintReadOnly,
 		Category = "Tile Map|Path Painting"
 	)
@@ -633,7 +634,6 @@ public:
 	 * while the actor-wide continuous-terrain option is enabled.
 	 */
 	UPROPERTY(
-		VisibleAnywhere,
 		BlueprintReadOnly,
 		Category = "Tile Map|Continuous Terrain",
 		meta = (DisplayName = "Modular Terrain Blocks")
