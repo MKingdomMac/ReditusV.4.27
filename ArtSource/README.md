@@ -14,3 +14,11 @@ The [Heremus drill train](Heremus/DrillTrain.png) uses one [256 × 256 pixel tex
 
 [Editable Blender model](Heremus/BanditDrillTrain.blend) · [Source](Heremus/DrillTrain.py) · [Chapter notes](Heremus/ChapterRoute.md)
 
+## Local review images
+
+The camp tour and some art notes link to local screenshots and animation previews. Git keeps the editable art and the camp concept references. To view the original review set on a fresh checkout, extract the following archive into the project root and skip existing files.
+
+```sh
+git archive --format=zip --output=../Reditus-previews.zip b74fb8a66 -- ArtSource/CampOverlook/Preview ArtSource/DeepHeremus/CrownRiders/Previews ArtSource/DeepHeremus/SilkHollow/BattlePreviews ArtSource/WestWorks/Previews
+```
+
